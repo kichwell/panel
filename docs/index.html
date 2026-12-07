@@ -469,13 +469,13 @@ details[open] summary:before{content:"▾ "}
 
     var F = new Array(N);
     for (i = 0; i < N; i++) {
-      var ma20 = sma(c, i, 20), ma60 = sma(c, i, 60);
+      var ma5 = sma(c, i, 5), ma10 = sma(c, i, 10), ma20 = sma(c, i, 20), ma60 = sma(c, i, 60);
       var hi60 = -Infinity, lo60 = Infinity;
       for (k = Math.max(0, i - 59); k <= i; k++) { if (h[k] > hi60) hi60 = h[k]; if (l[k] < lo60) lo60 = l[k]; }
       var slope = null;
       if (ma20 != null && i >= 10) { var past = sma(c, i - 10, 20); if (past) slope = ma20 / past - 1; }
       var rec = {
-        ma20: ma20, ma60: ma60, atr: atr[i],
+        ma5: ma5, ma10: ma10, ma20: ma20, ma60: ma60, atr: atr[i],
         atrPct: atr[i] != null ? atr[i] / c[i] : null,
         rsi: rsi[i], hi60: hi60, lo60: lo60,
         dd60: c[i] / hi60 - 1, slope20: slope,
@@ -1015,6 +1015,8 @@ details[open] summary:before{content:"▾ "}
     var closes = out.map(function (x) { return x.c; });
     out.forEach(function (x, k) {
       x.amplitude = k > 0 && closes[k - 1] > 0 ? (x.h - x.l) / closes[k - 1] : null;
+      x.ma5 = sma(closes, k, 5);
+      x.ma10 = sma(closes, k, 10);
       x.ma20 = sma(closes, k, 20);
       x.ma60 = sma(closes, k, 60);
     });
@@ -1086,7 +1088,7 @@ details[open] summary:before{content:"▾ "}
       var b = a[i];
       if (b.l < minP) minP = b.l;
       if (b.h > maxP) maxP = b.h;
-      [b.ma20, b.ma60].forEach(function (v) { if (v != null) { if (v < minP) minP = v; if (v > maxP) maxP = v; } });
+      [b.ma5, b.ma10, b.ma20, b.ma60].forEach(function (v) { if (v != null) { if (v < minP) minP = v; if (v > maxP) maxP = v; } });
     }
     if (!isFinite(minP) || !isFinite(maxP)) { minP = 0; maxP = 1; }
     var pad = (maxP - minP) * 0.06 || 1;
@@ -1123,8 +1125,10 @@ details[open] summary:before{content:"▾ "}
       }
     }
 
-    ['ma20', 'ma60'].forEach(function (key, idx2) {
-      var col = idx2 === 0 ? '#ffb020' : '#a78bfa', d = '', started = false;
+    [['ma5', '#22d3ee'], ['ma10', '#34d399'], ['ma20', '#ffb020'], ['ma60', '#a78bfa']].forEach(function (pair) {
+      var key = pair[0];
+      if (!MA_ON[key]) return;
+      var col = pair[1], d = '', started = false;
       for (i = i0; i < i1; i++) {
         var v = a[i][key]; if (v == null) continue;
         d += (started ? 'L' : 'M') + Xof(i).toFixed(1) + ',' + Yof(v).toFixed(1);
@@ -1191,6 +1195,12 @@ details[open] summary:before{content:"▾ "}
     }
     s.push('</svg>');
     return s.join('');
+  }
+
+  function renderMarketLegendOnly() {
+    Array.prototype.forEach.call(document.querySelectorAll('#pane-market .maTog'), function (node) {
+      node.style.opacity = MA_ON[node.getAttribute('data-ma')] ? 1 : .35;
+    });
   }
 
   function paintCursor() {
@@ -2085,6 +2095,7 @@ details[open] summary:before{content:"▾ "}
       '<div class="bar"><i style="width:' + Math.min(100, cur * 100) + '%;background:' + color + '"></i><span class="tgt" style="left:' + (tgt * 100) + '%"></span></div></div>';
   }
 
+  var MA_ON = { ma5: true, ma10: true, ma20: true, ma60: true };
   var TRADE_IDX = null;
   function tradeIndex() {
     if (TRADE_IDX) return TRADE_IDX;
@@ -2117,7 +2128,10 @@ details[open] summary:before{content:"▾ "}
     h.push('<div id="chartWrap"></div>');
     h.push(renderMetricBar());
     h.push('<div class="legend">');
-    h.push('<span><i style="background:#ff5a68"></i>涨</span><span><i style="background:#2fd07a"></i>跌</span><span><i style="background:#ffb020"></i>MA20</span><span><i style="background:#a78bfa"></i>MA60</span>');
+    h.push('<span><i style="background:#ff5a68"></i>涨</span><span><i style="background:#2fd07a"></i>跌</span>');
+    [['ma5', '#22d3ee', 'MA5'], ['ma10', '#34d399', 'MA10'], ['ma20', '#ffb020', 'MA20'], ['ma60', '#a78bfa', 'MA60']].forEach(function (m) {
+      h.push('<span class="maTog" data-ma="' + m[0] + '" style="cursor:pointer;opacity:' + (MA_ON[m[0]] ? 1 : .35) + '"><i style="background:' + m[1] + '"></i>' + m[2] + '</span>');
+    });
     if (mk === 'A') {
       ['趋势上行', '趋势内回调', '高位震荡', '区间震荡', '破位下行', '超跌'].forEach(function (st) {
         h.push('<span><i style="background:' + STATE_COLOR[st] + '"></i>' + st + '</span>');
@@ -2165,6 +2179,14 @@ details[open] summary:before{content:"▾ "}
       var b = e.target.closest('button'); if (!b) return;
       setMarket(b.getAttribute('data-m'));
     };
+    Array.prototype.forEach.call(document.querySelectorAll('#pane-market .maTog'), function (node) {
+      node.onclick = function () {
+        var k = node.getAttribute('data-ma');
+        MA_ON[k] = !MA_ON[k];
+        renderChart(true);
+        renderMarketLegendOnly();
+      };
+    });
     var bl = el('btnLatest');
     if (bl) bl.onclick = function () { S.idx = N - 1; setRange(); renderChart(); renderDayStats(); renderValuation(); renderHeader(); renderDecision(); };
 
