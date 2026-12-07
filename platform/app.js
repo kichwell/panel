@@ -3403,6 +3403,9 @@
       if (!IDX.length || IDX.length !== N) return false;
       var iTest = N - 1;
       var idxSave = IDX.slice(), volSave = B.v[iTest], liveSave = LIVE.ok;
+      // 把成本固定在「浮盈 6%」的位置，避免阶梯止盈/止损抢在缓冲滤网前面触发，让断言与行情无关
+      var lotAt = getLot('A'), costSave = lotAt.cost;
+      lotAt.cost = B.c[iTest] / 1.06;
       LIVE.ok = false;
       for (var k = Math.max(0, iTest - 25); k <= iTest; k++) IDX[k] = 2200;
       IDX[iTest] = 2450; // > MA20 且 5 日涨幅 > 11%
@@ -3413,7 +3416,7 @@
       S.rules.buckets.cash = 0.35; S.rules.buckets.swing = 0.35;
       var dBigGap = decide(iTest);
       S.rules.buckets.cash = cash0; S.rules.buckets.swing = sw0;
-      IDX = idxSave; B.v[iTest] = volSave; LIVE.ok = liveSave;
+      IDX = idxSave; B.v[iTest] = volSave; LIVE.ok = liveSave; lotAt.cost = costSave;
       return dBull.primary.kind === '顺势观望' && dBigGap.primary.kind === '再平衡';
     })(), '');
 
