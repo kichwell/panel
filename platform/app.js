@@ -2343,6 +2343,7 @@
     var lo = Infinity, hi = -Infinity, k;
     for (k = start; k < end; k++) { lo = Math.min(lo, B.l[k]); hi = Math.max(hi, B.h[k]); }
     (cfg.fwd || []).forEach(function (p) { lo = Math.min(lo, p.v); hi = Math.max(hi, p.v); });
+    if (cfg.fan) { lo = Math.min(lo, cfg.fan.q10); hi = Math.max(hi, cfg.fan.q90); }
     (cfg.markers || []).forEach(function (m) { if (m.i >= start && m.i < end) { lo = Math.min(lo, m.price); hi = Math.max(hi, m.price); } });
     var pad = (hi - lo) * 0.06 || 0.5; lo -= pad; hi += pad;
     function X(k) { return padL + (k - start) / Math.max(1, x1 - start) * cw; }
@@ -2374,15 +2375,28 @@
       var c2 = STATE_COLOR[F[k].state] || '#2a3446';
       s.push('<rect x="' + X(k).toFixed(1) + '" y="' + ribbonY + '" width="' + Math.max(1, cw / Math.max(1, end - start) + 0.5).toFixed(1) + '" height="3" fill="' + c2 + '"/>');
     }
-    (showFuture ? (cfg.bands || []) : []).forEach(function (b) {
-      s.push('<polygon points="' + [X(N - 1), Y(b.hi), padL + cw, Y(b.hi), padL + cw, Y(b.lo), X(N - 1), Y(b.lo)].join(',') + '" fill="' + b.color + '" opacity="' + b.opacity + '"/>');
-    });
-    (showFuture ? (cfg.fwd || []) : []).forEach(function (p) {
-      var fx0 = X(N - 1), fx1 = padL + cw, fy0 = Y(B.c[N - 1]), fy1 = Y(p.v);
-      s.push('<path d="M' + fx0.toFixed(1) + ',' + fy0.toFixed(1) + ' Q' + ((fx0 + fx1) / 2).toFixed(1) + ',' + ((fy0 + fy1) / 2).toFixed(1) + ' ' + fx1.toFixed(1) + ',' + fy1.toFixed(1) + '" fill="none" stroke="' + p.col + '" stroke-width="' + (p.bold ? 1.8 : 1.2) + '" stroke-dasharray="5 4"/>');
-      s.push('<circle cx="' + fx1.toFixed(1) + '" cy="' + fy1.toFixed(1) + '" r="3" fill="' + p.col + '"/>');
-      s.push('<text x="' + (fx1 + 7).toFixed(1) + '" y="' + (fy1 - 2).toFixed(1) + '" fill="' + p.col + '" font-size="10" font-weight="600">' + (p.label || '') + '</text>');
-    });
+    if (showFuture && cfg.fan) {
+      var fx0 = X(N - 1), fx1 = padL + cw, fy0 = Y(B.c[N - 1]);
+      var q = cfg.fan, dx = Math.max(1, fx1 - fx0), c1 = fx0 + dx * 0.35, c2 = fx0 + dx * 0.75;
+      function cone(qHi, qLo, fill, op) {
+        var yT = Y(qHi), yB = Y(qLo);
+        var top = 'M' + fx0.toFixed(1) + ',' + fy0.toFixed(1) + 'C' + c1.toFixed(1) + ',' + fy0.toFixed(1) + ' ' + c2.toFixed(1) + ',' + yT.toFixed(1) + ' ' + fx1.toFixed(1) + ',' + yT.toFixed(1);
+        var bot = 'C' + c2.toFixed(1) + ',' + yB.toFixed(1) + ' ' + c1.toFixed(1) + ',' + fy0.toFixed(1) + ' ' + fx0.toFixed(1) + ',' + fy0.toFixed(1);
+        s.push('<path d="' + top + 'L' + fx1.toFixed(1) + ',' + yB.toFixed(1) + bot + 'Z" fill="' + fill + '" opacity="' + op + '"/>');
+        s.push('<path d="' + top + '" fill="none" stroke="' + fill + '" stroke-width="1.2" opacity="' + (op * 3) + '" stroke-dasharray="4 5"/>');
+        s.push('<path d="' + 'M' + fx0.toFixed(1) + ',' + fy0.toFixed(1) + bot.replace(/^C/, 'C') + '" fill="none" stroke="' + fill + '" stroke-width="1.2" opacity="' + (op * 3) + '" stroke-dasharray="4 5"/>');
+      }
+      cone(q.q90, q.q10, '#4da3ff', 0.07);
+      cone(q.q75, q.q25, '#22d3ee', 0.10);
+      var yM = Y(q.q50);
+      s.push('<path d="M' + fx0.toFixed(1) + ',' + fy0.toFixed(1) + 'C' + c1.toFixed(1) + ',' + fy0.toFixed(1) + ' ' + c2.toFixed(1) + ',' + yM.toFixed(1) + ' ' + fx1.toFixed(1) + ',' + yM.toFixed(1) + '" fill="none" stroke="#e8edf6" stroke-width="2" stroke-linecap="round"/>');
+      [[q.q90, '#ff5a68', 'P90'], [q.q50, '#e8edf6', 'P50'], [q.q10, '#2fd07a', 'P10']].forEach(function (it) {
+        var yy = Y(it[0]);
+        s.push('<circle cx="' + fx1.toFixed(1) + '" cy="' + yy.toFixed(1) + '" r="4" fill="' + it[1] + '" stroke="#0b0f16" stroke-width="1.5"/>');
+        s.push('<text x="' + (fx1 + 9).toFixed(1) + '" y="' + (yy - 3).toFixed(1) + '" fill="' + it[1] + '" font-size="10.5" font-weight="600">' + it[2] + ' ' + fmt(it[0]) + '</text>');
+        s.push('<text x="' + (fx1 + 9).toFixed(1) + '" y="' + (yy + 9).toFixed(1) + '" fill="#7f8a9e" font-size="9.5">' + pct(it[0] / B.c[N - 1] - 1) + '</text>');
+      });
+    }
     var groups = {};
     (cfg.markers || []).forEach(function (m) {
       if (m.i < start || m.i >= end) return;
@@ -2461,12 +2475,59 @@
     return d.toISOString().slice(0, 10);
   }
 
-  function forwardDist(h) {
-    var m = macdOf(), cur = N - 1;
-    var key = F[cur].state + '|' + (m.dif[cur] > m.dea[cur] ? 1 : 0);
-    var arr = [];
+  var IND = null;
+  function indSeries() {
+    if (IND) return IND;
+    var n = N, close = B.c, hh = B.h, ll = B.l;
+    var K = [], D = [], J = [], WR = [];
+    var k = 50, dv = 50;
+    for (var i = 0; i < n; i++) {
+      if (i < 8) { K.push(null); D.push(null); J.push(null); }
+      else {
+        var hi8 = -1e9, lo8 = 1e9;
+        for (var j = i - 8; j <= i; j++) { hi8 = Math.max(hi8, hh[j]); lo8 = Math.min(lo8, ll[j]); }
+        var rsv = hi8 > lo8 ? (close[i] - lo8) / (hi8 - lo8) * 100 : 50;
+        k = 2 / 3 * k + 1 / 3 * rsv; dv = 2 / 3 * dv + 1 / 3 * k;
+        K.push(k); D.push(dv); J.push(3 * k - 2 * dv);
+      }
+      if (i < 13) WR.push(null);
+      else {
+        var hi14 = -1e9, lo14 = 1e9;
+        for (var m = i - 13; m <= i; m++) { hi14 = Math.max(hi14, hh[m]); lo14 = Math.min(lo14, ll[m]); }
+        WR.push(hi14 > lo14 ? (hi14 - close[i]) / (hi14 - lo14) * -100 : -50);
+      }
+    }
+    IND = { K: K, D: D, J: J, WR: WR };
+    return IND;
+  }
+
+  var PROJ_COND = 'state+macd';
+
+  function condKey(cond, i) {
+    var f = F[i];
+    if (cond === 'state') return f.state;
+    if (cond === 'state+macd') { var m = macdOf(); return f.state + '|' + (m.dif[i] > m.dea[i] ? 1 : 0); }
+    var ind = indSeries();
+    if (cond === 'rsi') { var r = f.rsi; if (r == null) return null; return r >= 70 ? 'rsi70+' : r >= 60 ? 'rsi60-70' : r >= 50 ? 'rsi50-60' : r >= 40 ? 'rsi40-50' : 'rsi<40'; }
+    if (cond === 'kdj') { var J = ind.J[i]; if (J == null) return null; return J >= 100 ? 'J100+' : J >= 80 ? 'J80-100' : J >= 50 ? 'J50-80' : J >= 20 ? 'J20-50' : 'J<20'; }
+    if (cond === 'wr') { var w = ind.WR[i]; if (w == null) return null; return w > -10 ? 'WR超买' : w > -20 ? 'WR-20~-10' : w > -50 ? 'WR-50~-20' : w > -80 ? 'WR-80~-50' : 'WR超卖'; }
+    return f.state;
+  }
+
+  function condLabel(cond, i) {
+    var ind = indSeries(), f = F[i];
+    if (cond === 'state') return '状态「' + f.state + '」';
+    if (cond === 'state+macd') return '「' + f.state + ' × ' + (macdOf().dif[i] > macdOf().dea[i] ? 'MACD 多头' : 'MACD 空头') + '」';
+    if (cond === 'rsi') return 'RSI ' + (f.rsi == null ? '—' : f.rsi.toFixed(1)) + ' 同档';
+    if (cond === 'kdj') return 'KDJ J=' + (ind.J[i] == null ? '—' : ind.J[i].toFixed(0)) + ' 同档';
+    if (cond === 'wr') return 'WR ' + (ind.WR[i] == null ? '—' : ind.WR[i].toFixed(0)) + ' 同档';
+    return '—';
+  }
+
+  function forwardDist(h, cond) {
+    var cur = N - 1, key = condKey(cond, cur), arr = [];
     for (var i = 0; i + h < N; i++) {
-      if (F[i].state + '|' + (m.dif[i] > m.dea[i] ? 1 : 0) === key) arr.push(B.c[i + h] / B.c[i] - 1);
+      if (condKey(cond, i) === key) arr.push(B.c[i + h] / B.c[i] - 1);
     }
     arr.sort(function (a, b) { return a - b; });
     function q(p) {
@@ -2474,54 +2535,49 @@
       var idx = (arr.length - 1) * p, lo = Math.floor(idx), hi = Math.min(lo + 1, arr.length - 1);
       return arr[lo] + (arr[hi] - arr[lo]) * (idx - lo);
     }
-    var cut = [-0.08, -0.03, 0.03, 0.08];
-    var cnt = [0, 0, 0, 0, 0];
+    var cut = [-0.08, -0.03, 0.03, 0.08], cnt = [0, 0, 0, 0, 0];
     arr.forEach(function (r) {
       if (r < cut[0]) cnt[0]++; else if (r < cut[1]) cnt[1]++; else if (r < cut[2]) cnt[2]++; else if (r < cut[3]) cnt[3]++; else cnt[4]++;
     });
     var n = arr.length || 1;
-    return { n: arr.length, q10: q(0.1), q25: q(0.25), q50: q(0.5), q75: q(0.75), q90: q(0.9),
-      p: cnt.map(function (c) { return c / n; }), all: arr };
+    return { n: arr.length, q05: q(0.05), q10: q(0.1), q25: q(0.25), q50: q(0.5), q75: q(0.75), q90: q(0.9), q95: q(0.95),
+      p: cnt.map(function (c) { return c / n; }) };
   }
 
   function projectionCard() {
     var i = N - 1, close = B.c[i];
-    var d = forwardDist(PROJ_H);
-    var from = Math.max(0, N - 130);
+    var d = forwardDist(PROJ_H, PROJ_COND);
     var endDate = addTradingDays(B.d[i], PROJ_H);
-    var fwd = [
-      { v: close * (1 + d.q90), col: '#ff5a68', label: 'P90 ' + fmt(close * (1 + d.q90)), sub: pct(d.q90), bold: true },
-      { v: close * (1 + d.q50), col: '#d7dce6', label: 'P50 ' + fmt(close * (1 + d.q50)), sub: pct(d.q50), bold: true },
-      { v: close * (1 + d.q10), col: '#2fd07a', label: 'P10 ' + fmt(close * (1 + d.q10)), sub: pct(d.q10), bold: true }
-    ];
-    var bands = [
-      { hi: close * (1 + d.q90), lo: close * (1 + d.q10), color: '#4da3ff', opacity: 0.06 },
-      { hi: close * (1 + d.q75), lo: close * (1 + d.q25), color: '#4da3ff', opacity: 0.10 }
-    ];
-    PROJ_CFG = { fwdN: PROJ_H, fwd: fwd, bands: bands, H: 320 };
+    PROJ_CFG = {
+      fwdN: PROJ_H, fixed: true, H: 340,
+      fan: { q10: close * (1 + d.q10), q25: close * (1 + d.q25), q50: close * (1 + d.q50),
+             q75: close * (1 + d.q75), q90: close * (1 + d.q90) }
+    };
     var labels = ['大跌 < −8%', '下跌 −8~−3%', '震荡 −3~+3%', '上涨 +3~8%', '大涨 > +8%'];
     var h = [];
-    h.push('<div class="card"><h2>走势推演 <span class="tag">基于「' + F[i].state + ' × ' + (macdOf().dif[i] > macdOf().dea[i] ? 'MACD 多头' : 'MACD 空头') + '」历史 ' + d.n + ' 个样本</span></h2>');
-    h.push('<div class="seg sm" id="projSeg" style="margin-bottom:10px">');
-    [10, 20, 40].forEach(function (hh) {
-      h.push('<button data-h="' + hh + '" class="' + (PROJ_H === hh ? 'on' : '') + '">' + hh + ' 个交易日</button>');
-    });
+    h.push('<div class="card"><h2>走势推演 <span class="tag">历史同条件的收益分布 · ' + d.n + ' 个样本</span></h2>');
+    h.push('<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">');
+    h.push('<div class="seg sm" id="projSeg">');
+    [10, 20, 40].forEach(function (hh) { h.push('<button data-h="' + hh + '" class="' + (PROJ_H === hh ? 'on' : '') + '">' + hh + ' 日</button>'); });
     h.push('</div>');
-    h.push('<div id="projChart"></div>');
-    h.push('<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:6px 0 14px" class="note">');
-    h.push('<span>今天 ' + B.d[i] + ' · ' + fmt(close) + '</span>');
-    h.push('<span>推演终点 ' + endDate + '（+' + PROJ_H + ' 个交易日）</span></div>');
-    h.push('<div class="grid g5" style="margin-bottom:12px">');
-    labels.forEach(function (lab, k) {
-      h.push(kv(lab, (d.p[k] * 100).toFixed(0) + '%', '', ''));
+    h.push('<div class="seg sm" id="condSeg">');
+    [['state', '状态'], ['state+macd', '状态+MACD'], ['rsi', 'RSI'], ['kdj', 'KDJ'], ['wr', 'WR']].forEach(function (o) {
+      h.push('<button data-c="' + o[0] + '" class="' + (PROJ_COND === o[0] ? 'on' : '') + '">' + o[1] + '</button>');
     });
+    h.push('</div></div>');
+    h.push('<div class="note" style="margin-bottom:8px">当前条件：<b>' + condLabel(PROJ_COND, i) + '</b></div>');
+    h.push('<div id="projChart"></div>');
+    h.push('<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:8px 0 14px" class="note">');
+    h.push('<span>' + B.d[i] + ' · ' + fmt(close) + '</span><span>推演终点 ' + endDate + '（+' + PROJ_H + ' 个交易日）</span></div>');
+    h.push('<div class="grid g5" style="margin-bottom:12px">');
+    labels.forEach(function (lab, k) { h.push(kv(lab, (d.p[k] * 100).toFixed(0) + '%', '', '')); });
     h.push('</div>');
     h.push('<div class="grid g3">');
-    h.push(kv('中位（P50）', pct(d.q50), '不是 0，是历史中位数', cls(d.q50)));
-    h.push(kv('中间 50% 区间', pct(d.q25) + ' ~ ' + pct(d.q75), '四分之一到四分之三', ''));
+    h.push(kv('中位（P50）', pct(d.q50), '历史中位数，不是 0', cls(d.q50)));
+    h.push(kv('中间 50%', pct(d.q25) + ' ~ ' + pct(d.q75), 'P25 到 P75', ''));
     h.push(kv('八成区间', pct(d.q10) + ' ~ ' + pct(d.q90), 'P10 到 P90', ''));
     h.push('</div>');
-    h.push('<div class="hint">这是历史同状态下的收益分布，不是预测。区间比点位可靠：P50 告诉你中位数落在哪，P10~P90 告诉你八成情况的范围。</div></div>');
+    h.push('<div class="hint">条件不同，样本和分布差别很大。样本越少越不可信：低于 30 个时只当参考。</div></div>');
     return h.join('');
   }
 
@@ -2584,11 +2640,17 @@
     }
     h.push('</div>');
     el('pane-research').innerHTML = h.join('');
-    kDraw('projChart', Object.assign({}, PROJ_CFG || {}, { fixed: true }));
+    kDraw('projChart', PROJ_CFG || {});
     var ps = el('projSeg');
     if (ps) ps.onclick = function (e) {
       var b = e.target.closest('button'); if (!b) return;
       PROJ_H = +b.getAttribute('data-h');
+      renderResearch();
+    };
+    var cs = el('condSeg');
+    if (cs) cs.onclick = function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      PROJ_COND = b.getAttribute('data-c');
       renderResearch();
     };
   }
