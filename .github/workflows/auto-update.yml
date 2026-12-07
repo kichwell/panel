@@ -2,9 +2,9 @@ name: auto-update
 
 on:
   schedule:
-    # 每个交易日 16:05 CST（08:05 UTC）全量更新：A/H 日线 + 汇率 + 新闻 + 重建
-    - cron: "5 8 * * 1-5"
-    # 每小时第 5 分钟刷新一次新闻快照（盘中也有内容更新）
+    # 每个交易日 16:20 CST（08:20 UTC）全量更新，确保收盘数据已定稿：A/H 日线 + 汇率 + 新闻 + 重建
+    - cron: "20 8 * * 1-5"
+    # 每小时第 5 分钟只刷新新闻（不抓行情，避免把盘中半根K线写库）
     - cron: "5 * * * *"
   workflow_dispatch:
 
@@ -26,9 +26,11 @@ jobs:
           python-version: "3.11"
 
       - name: 抓行情与汇率
+        if: github.event.schedule != '5 * * * *'
         run: python3 -m src.cli fetch || echo "fetch 失败，保留旧数据"
 
       - name: 抓财报
+        if: github.event.schedule != '5 * * * *'
         run: python3 -m src.finance || echo "finance 失败，保留旧数据"
 
       - name: 抓新闻与公告

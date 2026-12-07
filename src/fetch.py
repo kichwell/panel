@@ -9,6 +9,7 @@
 """
 import csv
 import json
+from datetime import datetime, timedelta
 import os
 import urllib.request
 from typing import Dict, List, Optional, Tuple
@@ -70,6 +71,23 @@ def _fetch_tx_kline(tx_code: str, beg_date: str = "2020-08-01", end_date: str = 
     return [by_date[k] for k in sorted(by_date)]
 
 
+def _cn_now():
+    """北京时间（不依赖 tzdata，UTC+8）。"""
+    return datetime.utcnow() + timedelta(hours=8)
+
+
+def _bar_closed(date_str: str) -> bool:
+    """当天日线只有在收盘后（16:15 CST）才算成立；否则是半根K线，不能入库。"""
+    now = _cn_now()
+    if date_str != now.strftime("%Y-%m-%d"):
+        return True
+    return (now.hour, now.minute) >= (16, 15)
+
+
+def _drop_partial(rows: List[Dict]) -> List[Dict]:
+    return [r for r in rows if _bar_closed(r["date"])]
+
+
 def fetch_a_kline(beg: str = "20200801", end: str = "20500101") -> Tuple[List[Dict], Dict]:
     url = (
         "https://push2his.eastmoney.com/api/qt/stock/kline/get"
@@ -88,12 +106,13 @@ def fetch_a_kline(beg: str = "20200801", end: str = "20500101") -> Tuple[List[Di
                 "high": float(p[3]), "low": float(p[4]), "volume": float(p[5]),
                 "amount": float(p[6]), "turnover": float(p[10]),
             })
+        rows = _drop_partial(rows)
         if rows:
             return rows, {"code": data.get("code"), "name": data.get("name"), "source": "eastmoney"}
     except Exception:
         pass
     try:
-        rows = _fetch_tx_kline("sz" + A_CODE, "%s-%s-%s" % (beg[:4], beg[4:6], beg[6:8]), prefer_qfq=True)
+        rows = _drop_partial(_fetch_tx_kline("sz" + A_CODE, "%s-%s-%s" % (beg[:4], beg[4:6], beg[6:8]), prefer_qfq=True))
         if rows:
             return rows, {"code": A_CODE, "name": "安克创新", "source": "tencent"}
     except Exception:
@@ -150,6 +169,7 @@ def fetch_hk_kline(beg: str = "20260701", end: str = "20500101") -> Tuple[List[D
                 "amount": float(p[6]),
                 "turnover": float(p[10]),
             })
+        rows = _drop_partial(rows)
         if rows:
             return rows, {"code": data.get("code"), "name": data.get("name"), "source": "eastmoney"}
     except Exception:
@@ -182,6 +202,7 @@ def fetch_idx_kline(beg: str = "20200801", end: str = "20500101") -> Tuple[List[
                 "high": float(p[3]), "low": float(p[4]), "volume": float(p[5]),
                 "amount": float(p[6]), "turnover": float(p[10]),
             })
+        rows = _drop_partial(rows)
         if rows:
             return rows, {"code": data.get("code"), "name": data.get("name"), "source": "eastmoney"}
     except Exception:
