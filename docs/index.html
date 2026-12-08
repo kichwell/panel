@@ -3753,6 +3753,10 @@ details[open] summary:before{content:"▾ "}
       var ladSave = S.rules.swing.ladder;
       S.rules.swing.ladder = [];   // 本条只验证缓冲滤网，排除阶梯止盈抢夺优先级
       lotAt.shares = 3000; lotAt.cost = B.c[iTest] / 1.06; S.pos.cash = 0;
+      // 滤网要求「个股当日上涨」，把当天收盘改成 +5%，让断言只依赖构造的输入
+      var closeSave = B.c[iTest];
+      B.c[iTest] = B.c[iTest - 1] * 1.05;
+      lotAt.cost = B.c[iTest] / 1.06;
       LIVE.ok = false;
       for (var k = Math.max(0, iTest - 25); k <= iTest; k++) IDX[k] = 2200;
       IDX[iTest] = 2450; // > MA20 且 5 日涨幅 > 11%
@@ -3763,7 +3767,7 @@ details[open] summary:before{content:"▾ "}
       S.rules.buckets.cash = 0.35; S.rules.buckets.swing = 0.35;
       var dBigGap = decide(iTest);
       S.rules.buckets.cash = cash0; S.rules.buckets.swing = sw0;
-      IDX = idxSave; B.v[iTest] = volSave; LIVE.ok = liveSave; lotAt.cost = costSave; S.pos.cash = cashSaveR; lotAt.shares = shSaveR; S.rules.swing.ladder = ladSave;
+      IDX = idxSave; B.v[iTest] = volSave; LIVE.ok = liveSave; lotAt.cost = costSave; S.pos.cash = cashSaveR; lotAt.shares = shSaveR; S.rules.swing.ladder = ladSave; B.c[iTest] = closeSave;
       return dBull.primary.kind === '顺势观望' && dBigGap.primary.kind === '再平衡';
     })(), '');
 
