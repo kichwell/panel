@@ -1,18 +1,18 @@
 {
   "_meta": {
     "status": "PUBLISHED",
-    "note": "这是主人明确授权公开的持仓快照，供 CI 构建 docs/index.html 使用。更新持仓时请同步本文件。",
-    "as_of": "2026-11-27"
+    "note": "A 2500 股 @98.921（12-08 卖出 500 股 @121.10，回款计入现金）；H 8000 股 @94.947",
+    "as_of": "2026-12-08"
   },
-  "cash": 0,
+  "cash": 60500,
   "fx": 0.8526,
   "h_price": 94.85,
   "opened": null,
   "lots": [
     {
       "market": "A",
-      "shares": 3000,
-      "cost": 103.606
+      "shares": 2500,
+      "cost": 98.921
     },
     {
       "market": "H",
