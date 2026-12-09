@@ -32,7 +32,7 @@ def _compact(bars: List[Dict], price_digits: int = 2) -> Dict:
         "v": [int(b["volume"]) for b in bars],
         "t": [round(b["turnover"], 3) for b in bars],
         # 部分备用行情源用 0 表示未提供成交额，不能当成零成交。
-        "a": [round(b["amount"], 2) if b["amount"] > 0 else None for b in bars],
+        "a": [round(b["amount"], 2) if (b.get("amount") or 0) > 0 else None for b in bars],
     }
 
 
