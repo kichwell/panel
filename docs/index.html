@@ -407,7 +407,7 @@ details[open] summary:before{content:"▾ "}
   var STATE_LIST = R_DEF.state.states;
   document.documentElement.setAttribute('data-selftest', location.search || 'none');
   var LS = 'anker.platform.v2';
-  var LS_POS = 'anker.platform.pos.v1';
+  var LS_POS = 'anker.platform.pos.v2';
   var LS_CYCLE = 'anker.platform.cycle.v1';
 
   var S = {
@@ -3479,7 +3479,11 @@ details[open] summary:before{content:"▾ "}
       var rawPos = localStorage.getItem(LS_POS);
       if (rawPos) {
         var lp = JSON.parse(rawPos);
-        if (lp && Array.isArray(lp.lots)) S.pos = lp;
+        var built = DATA.position || (DATA.defaults && DATA.defaults.position) || null;
+        var lpAs = lp && lp._meta && lp._meta.as_of;
+        var bAs = built && built._meta && built._meta.as_of;
+        // 构建里的快照比本地新，就以构建为准，避免旧仓位一直覆盖新数据
+        if (lp && Array.isArray(lp.lots) && !(bAs && (!lpAs || bAs > lpAs))) S.pos = lp;
       }
       var rawCycle = localStorage.getItem(LS_CYCLE);
       if (rawCycle) {
