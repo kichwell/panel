@@ -3618,6 +3618,9 @@ details[open] summary:before{content:"▾ "}
   /* 自检：在地址后加 ?selftest 打开，结果写入隐藏节点 pre#selftest，供无头浏览器断言 */
   if (location.search.indexOf('selftest') >= 0) {
     var T = [];
+    // 自检统一使用固定持仓，避免断言随真实仓位漂移
+    var _tp = { sh: getLot('A').shares, c: getLot('A').cost, cash: S.pos.cash };
+    getLot('A').shares = 3000; getLot('A').cost = 103.606; S.pos.cash = 0;
     try {
     function ok(name, cond, info) { T.push((cond ? 'PASS' : 'FAIL') + ' ' + name + (info ? ' | ' + info : '')); }
     var p = S.parity;
@@ -3909,6 +3912,7 @@ details[open] summary:before{content:"▾ "}
     } catch (err) { T.push('FAIL 自检异常 | ' + err.message + ' | ' + String(err.stack || '').split('\n')[1]); }
 
     var fails = T.filter(function (x) { return x.indexOf('FAIL') === 0; }).length;
+    getLot('A').shares = _tp.sh; getLot('A').cost = _tp.c; S.pos.cash = _tp.cash;
     document.title = 'SELFTEST fails=' + fails;
     var pre = document.createElement('pre');
     pre.id = 'selftest';
