@@ -1176,15 +1176,12 @@ details[open] summary:before{content:"▾ "}
         tlist.forEach(function (t, j) {
           var my = Yof(t.px);
           if (my < padT - 4 || my > padT + ch + 4) return;
-          var buy = t.side === '买', mx = chartX(tk) + j * 5;
-          var col = buy ? '#ff5a68' : '#4da3ff', dy = buy ? 9 : -9;
-          var tri = buy
-            ? [mx, my + dy, mx - 6, my + dy + 10, mx + 6, my + dy + 10]
-            : [mx, my + dy, mx - 6, my + dy - 10, mx + 6, my + dy - 10];
-          s.push('<polygon points="' + tri.join(',') + '" fill="' + col + '" stroke="#0b0f16" stroke-width="1" opacity=".95"/>');
-          if (cw / Math.max(1, i1 - i0) > 3.2) {
-            s.push('<text x="' + mx + '" y="' + (my + dy + (buy ? 8 : -3)) + '" fill="#0b0f16" font-size="8.5" font-weight="700" text-anchor="middle">' + (buy ? '买' : '卖') + '</text>');
-          }
+          var buy = t.side === '买', mx = chartX(tk) + (j ? j * 7 : 0);
+          var col = buy ? '#ff5a68' : '#4da3ff';
+          s.push('<circle cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="10" fill="' + col + '" opacity=".14"/>');
+          s.push('<circle cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="6.5" fill="' + col + '" opacity=".28"/>');
+          s.push('<circle cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="4.2" fill="' + col + '" stroke="#0b0f16" stroke-width="1.4"/>');
+          s.push('<circle cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="1.5" fill="#fff" opacity=".85"/>');
         });
       }
     }
