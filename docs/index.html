@@ -3492,7 +3492,11 @@ details[open] summary:before{content:"▾ "}
       }
       var raw = localStorage.getItem(LS); if (!raw) return;
       var o = JSON.parse(raw);
-      if (!rawPos && o.pos && Array.isArray(o.pos.lots)) S.pos = o.pos; // 迁移老版本用户持仓
+      // 老版本遗留持仓只在比构建快照更新时才采用，否则会被旧仓位覆盖
+      var bMeta = (DATA.position && DATA.position._meta) || null;
+      var bAs = bMeta && bMeta.as_of;
+      var oAs = o.pos && o.pos._meta && o.pos._meta.as_of;
+      if (!rawPos && o.pos && Array.isArray(o.pos.lots) && !(bAs && (!oAs || bAs > oAs))) S.pos = o.pos;
       if (o.trades) S.trades = o.trades;
       if (o.v !== DATA.meta.version) return; // 规则契约版本变了只重置 rules，绝不丢持仓
       if (o.rules) S.rules = o.rules;
