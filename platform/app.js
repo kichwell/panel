@@ -2934,8 +2934,19 @@
         median: med, loRet: sub.length ? sub[0] : null, hiRet: sub.length ? sub[sub.length - 1] : null
       });
     }
-    return { buckets: buckets, n: arr.length };
+    var overall = null;
+    if (arr.length) { var m2 = (arr.length - 1) / 2, f2 = Math.floor(m2); overall = arr.length % 2 ? arr[f2] : (arr[f2] + arr[f2 + 1]) / 2; }
+    return { buckets: buckets, n: arr.length, median: overall };
   }
+
+  /* 五个条件分别在量什么 —— 页面上的说明文字必须和 condKey 的实现一致 */
+  var COND_DEF = [
+    ['state', '状态', '趋势与位置', '按价格相对 MA20/MA60 的位置、距 60 日高点的回撤、MA20 的十日斜率分成六档：趋势上行、趋势内回调、高位震荡、区间震荡、破位下行、超跌'],
+    ['state+macd', '状态+MACD', '趋势位置 × 动量方向', '在状态之上再切一刀：MACD 的 DIF 在 DEA 之上算多头，之下算空头。同一个状态被拆成两组，粒度更细、样本更少'],
+    ['rsi', 'RSI(14)', '涨跌动量', '14 日内涨幅占涨跌总幅度的比例。≥70 视为超买、≤30 视为超卖，按 70 / 60 / 50 / 40 分五档'],
+    ['kdj', 'KDJ(9)', '短周期位置', '9 日内收盘价在高低区间中的位置，J = 3K − 2D，按 100 / 80 / 50 / 20 分五档'],
+    ['wr', 'WR(14)', '距高点距离', '14 日内收盘价离最高价有多远。−20 以上超买、−80 以下超卖，按 −10 / −20 / −50 / −80 分五档']
+  ];
 
   /* 每条走势的确认信号：用真实价位写，不写「如果」「可能」这类空话 */
   function pathSignal(name, Dreal) {
@@ -3037,6 +3048,41 @@
         '<div class="bar"><i style="width:' + (p.b.freq * 100).toFixed(1) + '%;background:' + (p.b.median > 0 ? '#2fd07a' : '#ff5a68') + '"></i></div></div>');
     });
     h.push('<div class="hint">这是历史上同样条件下的频率，不是对接下来走势的预测。样本低于 30 个时只当参考。</div></div>');
+
+    /* ---------- 条件说明与横向对比 ---------- */
+    h.push('<div class="card"><h2>这些条件在量什么 · 为什么结果会不同</h2>');
+    h.push('<table><thead><tr><th>条件</th><th>量的是什么</th><th>怎么算</th></tr></thead><tbody>');
+    COND_DEF.forEach(function (c) {
+      h.push('<tr' + (STAFF.cond === c[0] ? ' style="background:rgba(77,163,255,.08)"' : '') + '><td><b>' + esc(c[1]) + '</b>' +
+        (STAFF.cond === c[0] ? ' <span class="chip ok">当前</span>' : '') + '</td><td>' + esc(c[2]) + '</td><td class="muted">' + esc(c[3]) + '</td></tr>');
+    });
+    h.push('</tbody></table>');
+    h.push('<div class="list" style="margin-top:12px">' +
+      '<b>为什么五个条件给出的分布不一样</b><br>' +
+      '· 它们量的是不同的东西：状态量「价格相对趋势在哪」，MACD 量「动量朝哪边」，RSI / KDJ / WR 量「在区间里贵不贵」。<br>' +
+      '· 条件一变，被选中的历史日子就变了 —— 同一段行情在五个条件下会被分进不同的组，样本集合不同，分布自然不同。<br>' +
+      '· 条件越细，样本越少，分布越可能只是巧合。所以切换条件时，样本数那一栏要一起看。' +
+      '</div>');
+    h.push('<div class="list" style="margin-top:10px">' +
+      '<b>怎么判断哪个条件更可信</b><br>' +
+      '· 样本少于 30 个：只当参考，不要据此行动。<br>' +
+      '· 五档频率有清晰梯度才有区分力；如果五档差不多，说明这个条件在这段行情上没提供信息。<br>' +
+      '· 都不要当交易信号：状态×MACD 过去一年方向命中 57%，其中「高置信」子集只有 47%，比抛硬币好不了多少。' +
+      '</div>');
+    h.push('<table style="margin-top:12px"><thead><tr><th>条件</th><th class="num">样本</th><th class="num">大跌</th><th class="num">下跌</th><th class="num">震荡</th><th class="num">上涨</th><th class="num">大涨</th><th class="num">整体中位</th></tr></thead><tbody>');
+    COND_DEF.forEach(function (c) {
+      var fbc = forwardBuckets(STAFF.hz, c[0]);
+      h.push('<tr' + (STAFF.cond === c[0] ? ' style="background:rgba(77,163,255,.08)"' : '') + '><td>' + esc(c[1]) + '</td>' +
+        '<td class="num">' + fbc.n + '</td>' +
+        fbc.buckets.map(function (b) {
+          return '<td class="num ' + (b.median == null ? 'muted' : (b.median > 0 ? 'up' : 'down')) + '">' + pctp(b.freq, 0) + '</td>';
+        }).join('') +
+        '<td class="num">' + (fbc.median == null ? '—' : pct(fbc.median)) + '</td></tr>');
+    });
+    h.push('</tbody></table>');
+    h.push('<div class="hint">同一段行情、同一窗口，五个条件选出的历史样本不同，所以五档频率不同。当前选中的条件会高亮。<br>' +
+      '<b>怎么读这张表</b>：如果五个条件的五档形状差不多（两端厚、中间薄），说明这是这段行情的普遍特征，不是某个指标的预测力；' +
+      '「整体中位」的差别主要来自各自选中的历史区间不同，不能读成「某个指标更看涨」。样本数差别大的条件，分布差别也更可能只是巧合。</div></div>');
 
     /* ---------- 最可能的走势 ---------- */
     h.push('<div class="card"><h2>最可能的走势 <span class="tag">按历史频率排序 · 前三条</span></h2>');
@@ -4395,6 +4441,17 @@
         return ['大涨', '大跌', '震荡', '上涨', '下跌'].every(function (n) {
           var s = pathSignal(n, D);
           return typeof s === 'string' && s.length > 4 && s.indexOf('undefined') < 0 && s.indexOf('NaN') < 0;
+        });
+      } catch (e) { return false; }
+    })(), '');
+
+    ok('参谋部：五个条件说明齐全且都能算出分布（构造输入）', (function () {
+      try {
+        if (COND_DEF.length !== 5) return false;
+        return COND_DEF.every(function (c) {
+          var fb = forwardBuckets(20, c[0]);
+          var sum = fb.buckets.reduce(function (s, b) { return s + b.freq; }, 0);
+          return fb.n > 0 && Math.abs(sum - 1) < 1e-6 && fb.median != null && c[3].length > 10;
         });
       } catch (e) { return false; }
     })(), '');
