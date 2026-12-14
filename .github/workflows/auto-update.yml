@@ -36,6 +36,12 @@ jobs:
       - name: 抓新闻与公告
         run: python3 -m src.cli news || echo "news 失败，保留旧快照"
 
+      # data/anker.db 被 gitignore，CI 每次都是空库。
+      # 抓行情的步骤一旦被跳过（小时任务）或失败，build 会直接退出，
+      # 导致日线、新闻、估值全部停止提交。这里始终从原始 CSV 重建，保证库一定可用。
+      - name: 从原始 CSV 重建数据库
+        run: python3 -m src.cli ingest --from-raw
+
       - name: 重建
         run: |
           python3 -m src.cli build

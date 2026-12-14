@@ -272,13 +272,15 @@
 
   function hPriceAt(idx) {
     if (!H.d.length) return S.pos.h_price || 0;
-    // 若最后一天有真实 H 股日线且已比本地持仓快照更新，优先用最新日线收盘；否则允许录入价兜底
-    if (idx === N - 1 && S.pos.h_price > 0) {
-      var asOf = S.pos._meta && S.pos._meta.as_of;
-      if (asOf && H.d[H.d.length - 1] > asOf) return H.c[H.c.length - 1];
-      return S.pos.h_price;
-    }
     var i = hBarIndex(idx);
+    // 当日有真实港股日线就直接用日线收盘，不再被持仓快照里的录入价覆盖
+    // （否则 A 用实时价、H 用快照价，AH 溢价、权重和卖出股数会整体失真）
+    if (i >= 0 && H.d[i] === B.d[idx]) return H.c[i];
+    if (idx === N - 1 && S.pos.h_price > 0) {
+      // 港股当日没有日线（休市或还没收盘）时用录入价兜底，但录入价只在快照不早于最后一根日线时才可信
+      var asOf = S.pos._meta && S.pos._meta.as_of;
+      if (!asOf || asOf >= H.d[H.d.length - 1]) return S.pos.h_price;
+    }
     if (i >= 0) return H.c[i];
     return H.c[0]; // 上市前回填首日收盘
   }
@@ -457,6 +459,68 @@
     return null;
   }
 
+  /* 台账驱动的周期：起点 = 截至当前日期的最近一笔买入日；起点之后的每一笔卖出都计入档位进度。
+     这样手动卖出的份额自动落在档位上，不需要手动标记，也不会因为浏览器换了设备而重复喊卖。
+     港股卖出按当前汇率折人民币（台账里没有历史汇率，属于近似，误差不影响档位判断）。 */
+  function ledgerState(idx) {
+    var tr = (DATA.trades || []).slice().sort(function (a, b) {
+      return (a.d + (a.t || '')) < (b.d + (b.t || '')) ? -1 : 1;
+    });
+    var d = B.d[idx];
+    var reset = (S.cycle && S.cycle.resetDate) || null;
+    var start = null, sold = 0, sells = [];
+    function add(t) {
+      var val = t.sh * t.px * (t.mk === 'H' ? effFx() : 1);
+      sold += val;
+      sells.push({ d: t.d, mk: t.mk, sh: t.sh, px: t.px, value: val });
+    }
+    for (var i = 0; i < tr.length; i++) {
+      var t = tr[i];
+      if (t.d > d) break;
+      if (reset && t.d >= reset) break;
+      if (t.side === '买') { start = t.d; sold = 0; sells = []; }
+      else if (start != null) add(t);
+    }
+    if (reset && reset <= d) {
+      start = reset; sold = 0; sells = [];
+      for (var k = 0; k < tr.length; k++) {
+        var u = tr[k];
+        if (u.d > d) break;
+        if (u.d < reset) continue;
+        if (u.side === '卖') add(u);
+      }
+    }
+    return { start: start, sold: sold, sells: sells };
+  }
+
+  /* 交易日可能在 K 线里缺席（停牌、港股交易日不同），取第一个不早于该日的下标 */
+  function firstIdxAtOrAfter(date) {
+    for (var i = 0; i < N; i++) if (B.d[i] >= date) return i;
+    return -1;
+  }
+
+  /* 季初权益回放：按台账还原季初的持股与现金，而不是拿今天的持股去乘季初价。
+     台账里没有出入金记录，所以现金按「当前现金 − 期间净流入」倒推，出入金会被算进收益率。 */
+  function ledgerSharesAt(date) {
+    var a = 0, h = 0;
+    (DATA.trades || []).forEach(function (t) {
+      if (t.d > date) return;
+      if (t.mk === 'A') a += t.side === '买' ? t.sh : -t.sh;
+      else h += t.side === '买' ? t.sh : -t.sh;
+    });
+    return { a: Math.max(0, a), h: Math.max(0, h) };
+  }
+
+  function ledgerNetCashAfter(fromDate, toDate) {
+    var net = 0;
+    (DATA.trades || []).forEach(function (t) {
+      if (t.d <= fromDate || t.d > toDate) return;
+      var val = t.sh * t.px * (t.mk === 'H' ? effFx() : 1);
+      net += t.side === '卖' ? val : -val;
+    });
+    return net;
+  }
+
   function decide(idx) {
     var f = F[idx], v = valuate(idx), R = S.rules, Bk = R.buckets;
     var rg = R.regime || {};
@@ -465,16 +529,37 @@
 
     var trail = trailPct(f), hard = hardPct(f);
     if (reg.active && rg.bull_trail_floor) trail = Math.max(trail, rg.bull_trail_floor);
+    var led = ledgerState(idx);
+    out.ledger = led;
+    /* 移动止损的峰值起点：优先用手动填的建仓日，否则用台账最近一笔买入日 */
+    var opened = S.pos.opened || led.start;
+    out.opened = opened;
     var peak = null;
-    if (S.pos.opened) {
-      var j0 = B.d.indexOf(S.pos.opened);
-      if (j0 >= 0) { peak = -Infinity; for (var k = j0; k <= idx; k++) peak = Math.max(peak, B.h[k]); }
+    if (opened) {
+      var j0 = B.d.indexOf(opened);
+      if (j0 < 0) j0 = firstIdxAtOrAfter(opened);
+      if (j0 >= 0 && j0 <= idx) { peak = -Infinity; for (var k = j0; k <= idx; k++) peak = Math.max(peak, B.h[k]); }
     }
     out.trail = trail; out.hard = hard; out.peak = peak;
 
     var swingTarget = Bk.swing * v.equity;
     var lot = R.markets.A.lot;
     var execMap = (S.cycle && S.cycle.executed) || {};
+
+    // 阶梯档位进度：本周期已卖金额按顺序填档，剩余额度才是这次该卖的数量。
+    // 台账里的手动卖出同样计入，所以不会对已经卖过的档位重复喊整档。
+    var ladBoost0 = reg.active ? (rg.ladder_bull_boost || 0) : 0;
+    var consumed = 0;
+    out.ladder = R.swing.ladder.map(function (lv) {
+      var target = swingTarget * lv.sell_fraction;
+      var used = Math.min(Math.max(0, led.sold - consumed), target);
+      consumed += target;
+      return {
+        level: lv.level, key: 'L' + lv.level, target: target, used: used,
+        remain: Math.max(0, target - used), done: used >= target - 1,
+        gain: lv.gain_pct + ladBoost0
+      };
+    });
 
     // 1) 硬止损 / 移动止损（任何牛市滤网不得屏蔽硬止损与移动止损）
     var stopHit = null;
@@ -492,20 +577,19 @@
         deadline: '下一交易日无条件执行'
       });
     } else {
-      // 2) 阶梯止盈（若当前波段已标记执行过该档位则跳过；若开启牛市顺势滤网，目标档位上移 ladder_bull_boost）
-      var ladBoost = reg.active ? (rg.ladder_bull_boost || 0) : 0;
-      R.swing.ladder.forEach(function (lv) {
-        var key = 'L' + lv.level;
-        if (execMap[key]) return;
-        var effGain = lv.gain_pct + ladBoost;
-        if (v.gain >= effGain) {
-          var val = swingTarget * lv.sell_fraction;
-          var legs = planSell(val, v, idx);
+      // 2) 阶梯止盈（档位已被台账里的卖出填满、或手动标记已执行则跳过；若开启牛市顺势滤网，目标档位上移 ladder_bull_boost）
+      out.ladder.forEach(function (st) {
+        if (execMap[st.key] || st.done) return;
+        if (v.gain >= st.gain) {
+          var legs = planSell(st.remain, v, idx);
+          if (!legsShares(legs)) return;
           out.actions.push({
-            kind: '阶梯止盈', pr: 2, level: lv.level, key: key, legs: legs,
+            kind: '阶梯止盈', pr: 2, level: st.level, key: st.key, legs: legs,
             market: legs.map(function (l) { return l.market; }).join('+'),
             shares: legsShares(legs), value: legsValue(legs),
-            reason: '整体浮盈 ' + pct(v.gain) + ' 达第 ' + lv.level + ' 档 +' + (effGain * 100).toFixed(0) + '%' + (ladBoost > 0 ? '（牛市放量顺延 +' + (ladBoost * 100).toFixed(0) + '%）' : ''),
+            reason: '整体浮盈 ' + pct(v.gain) + ' 达第 ' + st.level + ' 档 +' + (st.gain * 100).toFixed(0) + '%' +
+              (ladBoost0 > 0 ? '（牛市放量顺延 +' + (ladBoost0 * 100).toFixed(0) + '%）' : '') +
+              (st.used > 0 ? '；本周期已卖 ' + money(st.used) + '，本档还差 ' + money(st.remain) : ''),
             deadline: '触发当日或次日'
           });
         }
@@ -609,15 +693,17 @@
     function priceAt(g) { return { A: v.pA * (1 + g), H: v.pH * (1 + g) }; }
     function gFor(level) { return (1 + level) / (1 + v.gain) - 1; }
     var ladBoost2 = reg.active ? (rg.ladder_bull_boost || 0) : 0;
-    R.swing.ladder.forEach(function (lv) {
-      var effLv = lv.gain_pct + ladBoost2;
-      var g = gFor(effLv), p = priceAt(g);
-      var lg = planSell(swingTarget * lv.sell_fraction, v, idx);
-      var done = !!execMap['L' + lv.level];
+    out.ladder.forEach(function (st) {
+      var g = gFor(st.gain), p = priceAt(g);
+      var lg = planSell(st.remain, v, idx);
+      var done = !!execMap[st.key] || st.done;
+      var ratio = st.target ? st.used / st.target : 0;
       out.triggers.push({
-        type: '止盈 L' + lv.level + (done ? ' (已兑)' : ''), a: p.A, h: p.H, g: g,
+        type: '止盈 L' + st.level + (done ? ' (已兑)' : (st.used > 0 ? ' (已兑 ' + Math.round(ratio * 100) + '%)' : '')),
+        a: p.A, h: p.H, g: g,
         shares: legsShares(lg), legs: legsShort(lg),
-        note: '整体浮盈到 +' + (effLv * 100).toFixed(0) + '%' + (ladBoost2 > 0 ? ' (牛市顺延)' : '')
+        note: '整体浮盈到 +' + (st.gain * 100).toFixed(0) + '%' + (ladBoost2 > 0 ? ' (牛市顺延)' : '') +
+          (st.used > 0 ? ' ｜ 本档还差 ' + money(st.remain) : '')
       });
     });
     var gs = gFor(-hard), ps = priceAt(gs);
@@ -643,8 +729,12 @@
     if (qs != null) {
       var qKey = B.d[idx].slice(0, 4) + 'Q' + (Math.floor((+B.d[idx].slice(5, 7) - 1) / 3) + 1);
       var anchor = S.cycle && S.cycle.qAnchor && S.cycle.qAnchor.q === qKey ? S.cycle.qAnchor : null;
-      var qEq = anchor ? anchor.eq : (v.stock * (B.c[qs] / v.pA) + v.cash);
-      var qRet = qEq ? v.equity / qEq - 1 : 0;
+      var qsSh = ledgerSharesAt(B.d[qs]);
+      var qsHpx = qsSh.h > 0 ? hPriceAt(qs) : 0;
+      var qStock = qsSh.a * B.c[qs] + qsSh.h * qsHpx * v.fx;
+      var qCash = v.cash - ledgerNetCashAfter(B.d[qs], B.d[idx]);
+      var qEq = anchor ? anchor.eq : (qStock + qCash);
+      var qRet = qEq > 0 ? v.equity / qEq - 1 : 0;
       out.harvest = {
         qKey: qKey, date: anchor ? anchor.date : B.d[qs], eq: qEq, ret: qRet,
         estimated: !anchor,
@@ -1123,6 +1213,7 @@
       renderHeader();
       renderDayStats();
       renderDecision();
+      renderValuation();
     }, 80);
   }
 
@@ -1414,19 +1505,25 @@
     }).join('') + '</div>';
   }
 
-  function valCard(idx, title, tag, note, pts, unit, digits) {
+  function valCard(idx, title, tag, note, pts, unit, digits, curDate) {
     if (!pts.length) return '<div class="card"><h2>' + title + '</h2><div class="note">暂无数据</div></div>';
     var sorted = pts.map(function (p) { return p.v; }).sort(function (a, b) { return a - b; });
     var p30 = quantile(sorted, 0.3), p70 = quantile(sorted, 0.7);
-    var cur = pts[pts.length - 1].v;
+    // 时间轴游标落在历史某天时，卡片跟着显示那天的值，而不是永远显示最新一天
+    var ci = pts.length - 1;
+    if (curDate) {
+      for (var q = pts.length - 1; q >= 0; q--) if (pts[q].d <= curDate) { ci = q; break; }
+    }
+    var cur = pts[ci].v;
+    var isLatest = ci === pts.length - 1;
     var rank = sorted.filter(function (x) { return x <= cur; }).length / sorted.length;
     var color = rank >= 0.7 ? 'down' : (rank <= 0.3 ? 'up' : '');
     var rangeLabel = VAL_RANGE[idx] === '6m' ? '近半年' : VAL_RANGE[idx] === '2y' ? '近两年' : '近一年';
     return '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">' +
         '<h2 style="margin:0">' + title + ' <span class="tag">' + tag + '</span></h2>' + rangeSeg(idx) + '</div>' +
       '<div class="grid g4" style="margin-bottom:10px">' +
-        kv('当前', cur.toFixed(digits) + unit, note, color) +
-        kv('当前分位', pctp(rank, 0), (VAL_RANGE[idx] ? rangeLabel : '历史') + ' ' + sorted.length + ' 个样本', color) +
+        kv(isLatest ? '当前' : '选中 ' + pts[ci].d, cur.toFixed(digits) + unit, note, color) +
+        kv(isLatest ? '当前分位' : '当日分位', pctp(rank, 0), (VAL_RANGE[idx] ? rangeLabel : '历史') + ' ' + sorted.length + ' 个样本', color) +
         kv('30 分位', p30.toFixed(digits) + unit, '', '') +
         kv('70 分位', p70.toFixed(digits) + unit, '', '') +
       '</div>' +
@@ -1470,10 +1567,12 @@
       }
     }
     var ahShown = ah, peShown = sliceRange(pe, 1), psShown = sliceRange(ps, 2);
+    // 游标不在最后一天时，卡片显示那一天的值；最后一天保持"最新/实时"口径
+    var curDate = (S.idx === N - 1) ? null : B.d[S.idx];
     box.innerHTML =
-      valCard(0, 'AH 溢价', 'H 折人民币 ÷ A − 1', '负值=H 更便宜', ahShown, '%', 1) +
-      valCard(1, 'PE (TTM)', '股价 ÷ 每股收益', '滚动市盈率' + (LIVE.ok ? '（实时价联动）' : ''), peShown, 'x', 1) +
-      valCard(2, 'PS (TTM)', '市值 ÷ 营业收入', '滚动市销率' + (LIVE.ok ? '（实时价联动）' : ''), psShown, '', 2);
+      valCard(0, 'AH 溢价', 'H 折人民币 ÷ A − 1', '负值=H 更便宜', ahShown, '%', 1, curDate) +
+      valCard(1, 'PE (TTM)', '股价 ÷ 每股收益', '滚动市盈率' + (LIVE.ok && !curDate ? '（实时价联动）' : ''), peShown, 'x', 1, curDate) +
+      valCard(2, 'PS (TTM)', '市值 ÷ 营业收入', '滚动市销率' + (LIVE.ok && !curDate ? '（实时价联动）' : ''), psShown, '', 2, curDate);
     bindMini(0, ahShown, '%', 1);
     bindMini(1, peShown, 'x', 1);
     bindMini(2, psShown, '', 2);
@@ -1729,7 +1828,7 @@
       h.push('<div class="row" style="margin-top:10px;flex-wrap:wrap">');
       if (p.key) h.push('<button class="btn sm pri" id="btnMarkExec" data-k="' + esc(p.key) + '">标记 ' + esc(p.key) + ' 本周期已执行</button>');
       if (Object.keys((S.cycle && S.cycle.executed) || {}).length) {
-        h.push('<button class="btn sm ghost" id="btnResetCycle">重置波段已执行状态（' + esc(Object.keys(S.cycle.executed).join('/')) + '）</button>');
+        h.push('<button class="btn sm ghost" id="btnResetCycle">清除手动标记（' + esc(Object.keys(S.cycle.executed).join('/')) + '）</button>');
       }
       h.push('</div>');
     }
@@ -1744,6 +1843,29 @@
       h.push('</div></details>');
     }
     h.push('</div>');
+
+    if (D.ledger && D.ledger.start) {
+      h.push('<div class="card"><h2>本周期进度 <span class="tag">台账驱动 · 起点 ' + esc(D.ledger.start) + '</span></h2>');
+      h.push('<div class="list">');
+      if (D.ledger.sells.length) {
+        D.ledger.sells.forEach(function (s) {
+          h.push('· ' + esc(s.d) + ' 卖 ' + (s.mk === 'A' ? 'A 股' : '港股通') + ' ' + s.sh + ' 股 @ ' + fmt(s.px) + ' → ' + money(s.value) + '<br>');
+        });
+      } else {
+        h.push('· 起点之后还没有卖出记录<br>');
+      }
+      h.push('</div>');
+      (D.ladder || []).forEach(function (st) {
+        var ratio = st.target ? Math.min(1, st.used / st.target) : 0;
+        h.push('<div style="margin-top:12px"><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px">' +
+          '<span>第 ' + st.level + ' 档 +' + (st.gain * 100).toFixed(0) + '%' + (st.done ? ' · 已兑满' : '') + '</span>' +
+          '<span class="muted">' + money(st.used) + ' / ' + money(st.target) + '（' + Math.round(ratio * 100) + '%）</span></div>' +
+          '<div class="bar"><i style="width:' + (ratio * 100).toFixed(1) + '%;background:' + (st.done ? '#2fd07a' : '#4da3ff') + '"></i></div></div>');
+      });
+      h.push('<div class="hint">周期起点 = 台账里最近一笔买入日。起点之后的每一笔卖出都自动计入档位进度 —— 手动卖出的份额同样算数，不需要手动标记。港股卖出按当前汇率折算。</div>');
+      h.push('<div class="row" style="margin-top:10px"><button class="btn sm ghost" id="btnResetStart">把周期起点重置为今天（重新计档）</button></div>');
+      h.push('</div>');
+    }
 
     h.push('<div class="split">');
     // 触发价
@@ -1775,7 +1897,7 @@
     // 落袋
     h.push('<div class="card"><h2>本季落袋进度</h2>');
     if (D.harvest) {
-      h.push('<div class="list">季初（' + esc(D.harvest.date) + (D.harvest.estimated ? ' · 按当前持股回推' : ' · 已锁季初净值') + '）权益 ' + money(D.harvest.eq) + ' → 今日 ' + money(v.equity) + '，本季 <b class="' + cls(D.harvest.ret) + '">' + pct(D.harvest.ret) + '</b>，目标 +' + pctp(R.harvest.quarterly_target, 0) + '。</div>');
+      h.push('<div class="list">季初（' + esc(D.harvest.date) + (D.harvest.estimated ? ' · 按台账回放，不含出入金' : ' · 已锁季初净值') + '）权益 ' + money(D.harvest.eq) + ' → 今日 ' + money(v.equity) + '，本季 <b class="' + cls(D.harvest.ret) + '">' + pct(D.harvest.ret) + '</b>，目标 +' + pctp(R.harvest.quarterly_target, 0) + '。</div>');
       h.push('<div class="row" style="margin-top:8px"><button class="btn sm ghost" id="btnLockQ">锁定当前权益为 ' + esc(D.harvest.qKey) + ' 季初基准</button></div>');
       h.push(D.harvest.hit ? '<div class="okbox" style="margin-top:10px">✅ 已达标：卖出等值 ' + money(D.harvest.amount) + ' 转出，不回流。</div>'
         : '<div class="note" style="margin-top:10px">⚪ 未达标，不做任何强制动作，也不许加仓去追。</div>');
@@ -1794,6 +1916,13 @@
     var brs = el('btnResetCycle');
     if (brs) brs.onclick = function () {
       S.cycle = S.cycle || {};
+      S.cycle.executed = {};
+      save(); renderDecision();
+    };
+    var bsr = el('btnResetStart');
+    if (bsr) bsr.onclick = function () {
+      S.cycle = S.cycle || {};
+      S.cycle.resetDate = todayStr();
       S.cycle.executed = {};
       save(); renderDecision();
     };
@@ -3305,8 +3434,8 @@
   });
   window.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') closeIntraday();
-    if (e.key === 'ArrowLeft' && S.tab === 'market') { S.idx = Math.max(0, S.idx - 1); renderHeader(); renderDecision(); renderDayStats(); }
-    if (e.key === 'ArrowRight' && S.tab === 'market') { S.idx = Math.min(N - 1, S.idx + 1); renderHeader(); renderDecision(); renderDayStats(); }
+    if (e.key === 'ArrowLeft' && S.tab === 'market') { S.idx = Math.max(0, S.idx - 1); renderHeader(); renderDecision(); renderDayStats(); renderValuation(); }
+    if (e.key === 'ArrowRight' && S.tab === 'market') { S.idx = Math.min(N - 1, S.idx + 1); renderHeader(); renderDecision(); renderDayStats(); renderValuation(); }
   });
 
   load();
@@ -3549,6 +3678,89 @@
       var dAfter = decide(i0518);
       S.cycle = cySave;
       return dBefore.primary.kind === '阶梯止盈' && dAfter.primary.kind !== '阶梯止盈';
+    })(), '');
+
+    ok('台账驱动周期：起点=最近买入日，卖出计入档位进度（构造输入）', (function () {
+      var trSave = DATA.trades, cySave = clone(S.cycle);
+      try {
+        var dPrev = B.d[N - 2], dLast = B.d[N - 1];
+        S.cycle = { executed: {} };
+        DATA.trades = [
+          { d: dPrev, t: '09:30', side: '买', sh: 100, px: 100, mk: 'A' },
+          { d: dPrev, t: '10:00', side: '卖', sh: 100, px: 100, mk: 'A' }
+        ];
+        var sold = 100 * 100;
+        var L1 = ledgerState(N - 1);
+        var D1 = decide(N - 1);
+        var target1 = D1.ladder[0].target;
+        var partial = L1.start === dPrev && Math.abs(L1.sold - sold) < 1 &&
+          Math.abs(D1.ladder[0].used - sold) < 1 && Math.abs(D1.ladder[0].remain - (target1 - sold)) < 1 &&
+          !D1.ladder[0].done;
+        // 卖出金额填满第一档后，该档不再产生动作
+        DATA.trades = [
+          { d: dPrev, t: '09:30', side: '买', sh: 100, px: 100, mk: 'A' },
+          { d: dPrev, t: '10:00', side: '卖', sh: 100, px: target1 / 100, mk: 'A' }
+        ];
+        var D2 = decide(N - 1);
+        var filled = D2.ladder[0].done &&
+          !D2.actions.some(function (a) { return a.kind === '阶梯止盈' && a.level === 1; });
+        // 手动把周期起点重置到今天后，之前的卖出不再计入
+        S.cycle.resetDate = dLast;
+        var L3 = ledgerState(N - 1);
+        var reset = L3.start === dLast && L3.sold === 0;
+        return partial && filled && reset;
+      } catch (e) {
+        return false;
+      } finally {
+        S.cycle = cySave; DATA.trades = trSave;
+      }
+    })(), '');
+
+    ok('移动止损峰值取台账周期起点（构造输入）', (function () {
+      var trSave = DATA.trades, cySave = clone(S.cycle), opSave = S.pos.opened;
+      try {
+        var dPrev = B.d[N - 2];
+        S.cycle = { executed: {} };
+        S.pos.opened = null;
+        DATA.trades = [{ d: dPrev, t: '09:30', side: '买', sh: 100, px: 100, mk: 'A' }];
+        var D = decide(N - 1);
+        return D.opened === dPrev && D.peak != null &&
+          D.triggers.some(function (t) { return t.type === '移动止损'; });
+      } catch (e) {
+        return false;
+      } finally {
+        S.cycle = cySave; DATA.trades = trSave; S.pos.opened = opSave;
+      }
+    })(), '');
+
+    ok('季度落袋按台账回放季初权益（构造输入）', (function () {
+      var trSave = DATA.trades, cySave = clone(S.cycle);
+      try {
+        var qs = quarterStart(N - 1);
+        if (qs == null) return false;
+        var dQ = B.d[qs], dLast = B.d[N - 1];
+        S.cycle = { executed: {} };
+        // 季初持有 1000 股 A；期间又买又卖各 1000 股，净流入为 0
+        DATA.trades = [
+          { d: dQ, t: '09:30', side: '买', sh: 1000, px: 100, mk: 'A' },
+          { d: dLast, t: '09:30', side: '买', sh: 1000, px: 100, mk: 'A' },
+          { d: dLast, t: '10:00', side: '卖', sh: 1000, px: 100, mk: 'A' }
+        ];
+        var D1 = decide(N - 1);
+        var flat = Math.abs(D1.harvest.eq - (1000 * B.c[qs] + S.pos.cash)) < 1 && D1.harvest.estimated;
+        // 期间净卖出 5 万，季初现金应比现在少 5 万
+        DATA.trades = [
+          { d: dQ, t: '09:30', side: '买', sh: 1000, px: 100, mk: 'A' },
+          { d: dLast, t: '10:00', side: '卖', sh: 500, px: 100, mk: 'A' }
+        ];
+        var D2 = decide(N - 1);
+        var netSell = Math.abs(D2.harvest.eq - (1000 * B.c[qs] + (S.pos.cash - 500 * 100))) < 1;
+        return flat && netSell;
+      } catch (e) {
+        return false;
+      } finally {
+        S.cycle = cySave; DATA.trades = trSave;
+      }
     })(), '');
 
     ok('财报图表年度/单季可渲染且坐标不越界', (function () {
