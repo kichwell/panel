@@ -3038,10 +3038,11 @@ details[open] summary:before{content:"▾ "}
 
   /* 在假设世界里跑一次决策引擎。临时改 S.pos 与 DATA.trades，用完立刻还原，绝不触碰真实数据。
      模拟的成交也要写进临时台账，否则档位进度和季度落袋回放看不到这笔动作。 */
-  function scenarioRun(scn, act) {
+  function scenarioRun(scn, act, actScn) {
     var i = N - 1, posSave = clone(S.pos), trSave = DATA.trades, out = null;
+    var A = actScn || scn;
     try {
-      SCN = { a: scn.a, h: scn.h, fx: scn.fx, idx: IDX[i] != null ? IDX[i] * (1 + (scn.idxChg || 0)) : null };
+      SCN = { a: A.a, h: A.h, fx: A.fx, idx: IDX[i] != null ? IDX[i] * (1 + (A.idxChg || 0)) : null };
       var fee = S.rules.execution.fee || {}, synth = [];
       var stamp = { d: B.d[i], t: '15:00' };
       if (act && act.type === 'exec') {
@@ -3050,35 +3051,61 @@ details[open] summary:before{content:"▾ "}
           var lot = ensureLot(l.market);
           lot.shares = Math.max(0, lot.shares - l.shares);
           S.pos.cash += l.value * (1 - (fee[l.market] || 0));
-          synth.push({ d: stamp.d, t: stamp.t, side: '卖', sh: l.shares, px: l.market === 'A' ? scn.a : scn.h, mk: l.market });
+          synth.push({ d: stamp.d, t: stamp.t, side: '卖', sh: l.shares, px: l.market === 'A' ? A.a : A.h, mk: l.market });
         });
+      } else if (act && act.type === 'sell') {
+        planSell(act.value, valuate(i), i).forEach(function (l) {
+          var lot = ensureLot(l.market);
+          lot.shares = Math.max(0, lot.shares - l.shares);
+          S.pos.cash += l.value * (1 - (fee[l.market] || 0));
+          synth.push({ d: stamp.d, t: stamp.t, side: '卖', sh: l.shares, px: l.market === 'A' ? A.a : A.h, mk: l.market });
+        });
+      } else if (act && act.type === 'swapValue') {
+        var fromLot = ensureLot(act.from), toLot = ensureLot(act.to);
+        var pxFrom = act.from === 'A' ? A.a : A.h * A.fx;
+        var pxTo = act.to === 'A' ? A.a : A.h * A.fx;
+        var shFrom = floorLot(Math.min(act.value / pxFrom, fromLot.shares), S.rules.markets[act.from].lot);
+        if (shFrom > 0) {
+          var proc = shFrom * pxFrom * (1 - (fee[act.from] || 0));
+          fromLot.shares -= shFrom;
+          S.pos.cash += proc;
+          synth.push({ d: stamp.d, t: stamp.t, side: '卖', sh: shFrom, px: act.from === 'A' ? A.a : A.h, mk: act.from });
+          var shTo = floorLot(proc / (pxTo * (1 + (fee[act.to] || 0))), S.rules.markets[act.to].lot);
+          if (shTo > 0) {
+            toLot.cost = (toLot.cost * toLot.shares + shTo * pxTo * (1 + (fee[act.to] || 0))) / (toLot.shares + shTo);
+            toLot.shares += shTo;
+            S.pos.cash -= shTo * pxTo * (1 + (fee[act.to] || 0));
+            synth.push({ d: stamp.d, t: stamp.t, side: '买', sh: shTo, px: act.to === 'A' ? A.a : A.h, mk: act.to });
+          }
+        }
       } else if (act && act.type === 'add') {
-        var la = ensureLot('A'), cost = act.n * scn.a * (1 + (fee.A || 0));
+        var la = ensureLot('A'), cost = act.n * A.a * (1 + (fee.A || 0));
         if (S.pos.cash >= cost) {
           la.cost = (la.cost * la.shares + cost) / (la.shares + act.n);
           la.shares += act.n;
           S.pos.cash -= cost;
-          synth.push({ d: stamp.d, t: stamp.t, side: '买', sh: act.n, px: scn.a, mk: 'A' });
+          synth.push({ d: stamp.d, t: stamp.t, side: '买', sh: act.n, px: A.a, mk: 'A' });
         }
       } else if (act && act.type === 'swap') {
         var lf = ensureLot(act.from), lt = ensureLot(act.to);
-        var pxF = act.from === 'A' ? scn.a : scn.h * scn.fx;
-        var pxT = act.to === 'A' ? scn.a : scn.h * scn.fx;
+        var pxF = act.from === 'A' ? A.a : A.h * A.fx;
+        var pxT = act.to === 'A' ? A.a : A.h * A.fx;
         var shF = Math.min(act.n, lf.shares);
         if (shF > 0) {
           var proceeds = shF * pxF * (1 - (fee[act.from] || 0));
           lf.shares -= shF;
           S.pos.cash += proceeds;
-          synth.push({ d: stamp.d, t: stamp.t, side: '卖', sh: shF, px: act.from === 'A' ? scn.a : scn.h, mk: act.from });
+          synth.push({ d: stamp.d, t: stamp.t, side: '卖', sh: shF, px: act.from === 'A' ? A.a : A.h, mk: act.from });
           var shT = floorLot(proceeds / (pxT * (1 + (fee[act.to] || 0))), S.rules.markets[act.to].lot);
           if (shT > 0) {
             lt.cost = (lt.cost * lt.shares + shT * pxT * (1 + (fee[act.to] || 0))) / (lt.shares + shT);
             lt.shares += shT;
             S.pos.cash -= shT * pxT * (1 + (fee[act.to] || 0));
-            synth.push({ d: stamp.d, t: stamp.t, side: '买', sh: shT, px: act.to === 'A' ? scn.a : scn.h, mk: act.to });
+            synth.push({ d: stamp.d, t: stamp.t, side: '买', sh: shT, px: act.to === 'A' ? A.a : A.h, mk: act.to });
           }
         }
       }
+      SCN = { a: scn.a, h: scn.h, fx: scn.fx, idx: IDX[i] != null ? IDX[i] * (1 + (scn.idxChg || 0)) : null };
       DATA.trades = (trSave || []).concat(synth);
       out = decide(i);
       out.timeStopScn = scnTimeStop(i, scn);
@@ -3141,6 +3168,88 @@ details[open] summary:before{content:"▾ "}
   function savePlaybook(list) { try { localStorage.setItem(LS_PLAY, JSON.stringify(list)); } catch (e) { } }
   function playbookHit(p, px) { return p.dir === 'up' ? px >= p.price : px <= p.price; }
 
+  /* 当前条件下的历史前瞻收益样本（已排序） */
+  function forwardSamples(h, cond) {
+    var cur = N - 1, key = condKey(cond, cur), arr = [];
+    for (var i = 0; i + h < N; i++) if (condKey(cond, i) === key) arr.push(B.c[i + h] / B.c[i] - 1);
+    arr.sort(function (a, b) { return a - b; });
+    return arr;
+  }
+
+  /* 把样本切成五档走势，给出每档的频率、档内中位与两端 —— 「最可能的走势」就从这里排序得出 */
+  function forwardBuckets(h, cond) {
+    var arr = forwardSamples(h, cond);
+    var cuts = [-0.08, -0.03, 0.03, 0.08];
+    var labels = ['大跌 < −8%', '下跌 −8~−3%', '震荡 −3~+3%', '上涨 +3~+8%', '大涨 > +8%'];
+    var names = ['大跌', '下跌', '震荡', '上涨', '大涨'];
+    var buckets = [];
+    for (var b = 0; b < 5; b++) {
+      var lo = b === 0 ? -Infinity : cuts[b - 1], hi = b === 4 ? Infinity : cuts[b];
+      var sub = arr.filter(function (r) { return r >= lo && r < hi; });
+      var med = null;
+      if (sub.length) {
+        var m = (sub.length - 1) / 2, f = Math.floor(m);
+        med = sub.length % 2 ? sub[f] : (sub[f] + sub[f + 1]) / 2;
+      }
+      buckets.push({
+        label: labels[b], name: names[b], n: sub.length,
+        freq: arr.length ? sub.length / arr.length : 0,
+        median: med, loRet: sub.length ? sub[0] : null, hiRet: sub.length ? sub[sub.length - 1] : null
+      });
+    }
+    return { buckets: buckets, n: arr.length };
+  }
+
+  /* 每条走势的确认信号：用真实价位写，不写「如果」「可能」这类空话 */
+  function pathSignal(name, Dreal) {
+    var f = Dreal.f, v = Dreal.v;
+    var trailPx = Dreal.peak ? Dreal.peak * (1 - Dreal.trail) : null;
+    if (name === '大涨') return '放量突破 60 日高点 ' + fmt(f.hi60);
+    if (name === '下跌') return '跌破 MA20 ' + fmt(f.ma20) + ' 但守住 ' + (trailPx ? fmt(trailPx) : '前低');
+    if (name === '大跌') return '跌破移动止损 ' + (trailPx ? fmt(trailPx) : fmt(v.pA * 0.9));
+    if (name === '震荡') return '量比回到 1x 以下，价格留在 ' + fmt(f.ma20) + ' ~ ' + fmt(f.hi60);
+    return '站稳 MA20 ' + fmt(f.ma20) + ' 且量能温和放大';
+  }
+
+  /* 候选动作：合规的才参与推荐，越界和被拦截的只列出来让你看到代价 */
+  function staffActionList(Dreal) {
+    var v = Dreal.v, st = Dreal.ladder || [];
+    var lv1 = st[0] ? st[0].remain : 0, lv2 = st[1] ? st[1].remain : 0;
+    var toCash20 = Math.max(lv1, 0.20 * v.equity - v.cash);
+    return [
+      { id: 'hold', name: '不动', desc: '等 L2 或等更高档', legal: true, act: { type: 'hold' } },
+      { id: 'rule', name: '卖 L1 剩余额度', desc: '规则今天要求的量 ' + money(lv1), legal: true, act: { type: 'sell', value: lv1 } },
+      { id: 'swap', name: '卖 L1 剩余并换成 H', desc: '总敞口不变，只换 AH 结构', legal: true, act: { type: 'swapValue', value: lv1, from: 'A', to: 'H' } },
+      { id: 'early', name: '提前卖到现金 20%', desc: money(toCash20), legal: false,
+        why: '越界：L2 要到 +22% 才该卖，现在卖属于抢跑', act: { type: 'sell', value: toCash20 } },
+      { id: 'add', name: '加仓一批', desc: '500 股', legal: false,
+        why: Dreal.blocks.length ? '规则拦截：' + Dreal.blocks.join('；') : '规则未拦截，但当前不是加仓位置',
+        act: { type: 'add', n: 500 } }
+    ];
+  }
+
+  /* 动作扫描：每个动作在五档走势下各跑一次沙盘，得到该动作的结果分布。
+     动作按「今天现价」执行，再承受该档走势的冲击 —— 这样「卖 vs 不卖」才有区别。 */
+  function staffSweep(Dreal, fb, actions) {
+    var base = Dreal.v.pA, baseH = Dreal.v.pH, fx = Dreal.v.fx;
+    var now = { a: base, h: baseH, fx: fx, idxChg: 0, days: 0 };
+    var reps = fb.buckets.filter(function (b) { return b.median != null; });
+    return actions.map(function (a) {
+      var rows = reps.map(function (b) {
+        var D = scenarioRun({ a: base * (1 + b.median), h: baseH * (1 + b.median), fx: fx, idxChg: 0, days: 0 }, a.act, now);
+        return { b: b, D: D, equity: D.v.equity, wCash: D.v.wCash, kind: D.primary.kind };
+      });
+      var worst = rows[0], best = rows[0];
+      rows.forEach(function (r) { if (r.equity < worst.equity) worst = r; if (r.equity > best.equity) best = r; });
+      var sorted = rows.slice().sort(function (x, y) { return x.equity - y.equity; });
+      var acc = 0, med = sorted[sorted.length - 1].equity;
+      for (var k = 0; k < sorted.length; k++) { acc += sorted[k].b.freq; if (acc >= 0.5) { med = sorted[k].equity; break; } }
+      var wCash = rows.reduce(function (s, r) { return s + r.wCash * r.b.freq; }, 0);
+      var breach = rows.reduce(function (s, r) { return s + (r.D.stress.some(function (x) { return x.breach; }) ? r.b.freq : 0); }, 0);
+      return { a: a, rows: rows, worst: worst, best: best, median: med, wCash: wCash, breach: breach };
+    });
+  }
+
   function renderStaff() {
     staffInit();
     var pane = el('pane-staff');
@@ -3157,8 +3266,98 @@ details[open] summary:before{content:"▾ "}
     var Dreal = decide(i), road = staffRoadmap(Dreal);
     var actName = { hold: '不动', exec: '执行今日动作', add: '加仓', a2h: 'A 换 H', h2a: 'H 换 A' }[STAFF.act];
 
-    /* ---------- ① 沙盘推演 ---------- */
-    h.push('<div class="card"><h2>沙盘推演 <span class="tag">假设 → 结果 · 确定性推演，不预测涨跌</span></h2>');
+    /* ---------- 局面判断 ---------- */
+    var fb = forwardBuckets(STAFF.hz, STAFF.cond);
+    var paths = fb.buckets.filter(function (b) { return b.median != null; }).map(function (b) {
+      var D = scenarioRun({ a: Dreal.v.pA * (1 + b.median), h: Dreal.v.pH * (1 + b.median), fx: Dreal.v.fx, idxChg: 0, days: 0 }, { type: 'hold' });
+      return { b: b, D: D, price: Dreal.v.pA * (1 + b.median) };
+    }).sort(function (x, y) { return y.b.freq - x.b.freq; });
+    var actions = staffActionList(Dreal);
+    var sweep = staffSweep(Dreal, fb, actions);
+    var holdRow = sweep.filter(function (s) { return s.a.id === 'hold'; })[0] || sweep[0];
+    var pick = sweep.filter(function (s) { return s.a.legal; }).sort(function (x, y) { return y.worst.equity - x.worst.equity; })[0];
+
+    var top2 = paths.slice(0, 2), midFreq = paths.filter(function (p) { return ['震荡', '上涨', '下跌'].indexOf(p.b.name) >= 0; })
+      .reduce(function (s, p) { return s + p.b.freq; }, 0);
+    var bimodal = top2.length === 2 && ((top2[0].b.name === '大涨' && top2[1].b.name === '大跌') || (top2[0].b.name === '大跌' && top2[1].b.name === '大涨'));
+    var verdict = bimodal
+      ? '<b>双峰格局</b>：最可能的两种结局是「' + top2[0].b.name + '」和「' + top2[1].b.name + '」，中间三档合计只有 ' + pctp(midFreq, 0) + '。猜方向没有优势，重点是两头都不被打死。'
+      : '最可能的走势是「' + (top2[0] ? top2[0].b.name : '—') + '」' + (top2[0] ? pctp(top2[0].b.freq, 0) : '') +
+        (top2[1] ? '，其次「' + top2[1].b.name + '」' + pctp(top2[1].b.freq, 0) : '') + '。';
+
+    h.push('<div class="card"><h2>局面判断 <span class="tag">' + esc(condLabel(STAFF.cond, i)) + ' · ' + fb.n + ' 个历史样本 · ' + STAFF.hz + ' 日</span></h2>');
+    h.push('<div class="row" style="flex-wrap:wrap;margin-bottom:12px"><span class="note">条件：</span><div class="seg sm" id="sf_cond">');
+    [['state', '状态'], ['state+macd', '状态+MACD'], ['rsi', 'RSI'], ['kdj', 'KDJ'], ['wr', 'WR']].forEach(function (o) {
+      h.push('<button data-c="' + o[0] + '" class="' + (STAFF.cond === o[0] ? 'on' : '') + '">' + o[1] + '</button>');
+    });
+    h.push('</div><span class="note">窗口：</span><div class="seg sm" id="sf_hz">');
+    [10, 20, 40].forEach(function (hh) { h.push('<button data-h="' + hh + '" class="' + (STAFF.hz === hh ? 'on' : '') + '">' + hh + ' 日</button>'); });
+    h.push('</div></div>');
+    h.push('<div class="note" style="margin-bottom:14px">' + verdict + '</div>');
+    paths.forEach(function (p) {
+      h.push('<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">' +
+        '<span>' + esc(p.b.label) + '</span><span class="muted">' + p.b.n + ' 个 · ' + pctp(p.b.freq, 0) + '</span></div>' +
+        '<div class="bar"><i style="width:' + (p.b.freq * 100).toFixed(1) + '%;background:' + (p.b.median > 0 ? '#2fd07a' : '#ff5a68') + '"></i></div></div>');
+    });
+    h.push('<div class="hint">这是历史上同样条件下的频率，不是对接下来走势的预测。样本低于 30 个时只当参考。</div></div>');
+
+    /* ---------- 最可能的走势 ---------- */
+    h.push('<div class="card"><h2>最可能的走势 <span class="tag">按历史频率排序 · 前三条</span></h2>');
+    h.push('<table><thead><tr><th>走势</th><th class="num">频率</th><th class="num">' + STAFF.hz + ' 日后 A 价</th><th class="num">你的权益</th><th>会触发什么</th><th>确认信号</th></tr></thead><tbody>');
+    paths.slice(0, 3).forEach(function (p) {
+      var trig = p.D.primary.kind === '观察' ? '无' : p.D.primary.kind + (p.D.primary.legs && p.D.primary.legs.length ? ' ' + legsText(p.D.primary.legs) : '');
+      h.push('<tr><td>' + esc(p.b.label) + '</td><td class="num"><b>' + pctp(p.b.freq, 0) + '</b></td>' +
+        '<td class="num">' + fmt(p.price) + ' <span class="muted">(' + pct(p.b.median) + ')</span></td>' +
+        '<td class="num">' + money(p.D.v.equity) + '</td>' +
+        '<td>' + esc(trig) + '</td><td class="muted">' + esc(pathSignal(p.b.name, Dreal)) + '</td></tr>');
+    });
+    h.push('</tbody></table><div class="hint">权益按「持仓不动、走到该档中位价」计算；触发项是规则引擎在那个价位会给出的动作，不是预测你会怎么做。</div></div>');
+
+    /* ---------- 当下最建议的操作 ---------- */
+    h.push('<div class="card"><h2>当下最建议的操作 <span class="tag">尾部风险优先 · 只有合规动作参选</span></h2>');
+    h.push('<table><thead><tr><th>动作</th><th class="num">最差档权益</th><th class="num">中位权益</th><th class="num">最好档权益</th><th class="num">现金权重</th><th>说明</th></tr></thead><tbody>');
+    sweep.forEach(function (s) {
+      var isPick = pick && s.a.id === pick.a.id;
+      h.push('<tr' + (isPick ? ' style="background:rgba(47,208,122,.08)"' : '') + '><td>' + (isPick ? '<b>' : '') + esc(s.a.name) + (isPick ? '</b>' : '') +
+        (s.a.legal ? '' : ' <span class="chip warn">越界</span>') + '</td>' +
+        '<td class="num ' + cls(s.worst.equity - holdRow.worst.equity) + '">' + money(s.worst.equity) + '</td>' +
+        '<td class="num">' + money(s.median) + '</td><td class="num">' + money(s.best.equity) + '</td>' +
+        '<td class="num">' + pctp(s.wCash) + '</td>' +
+        '<td class="muted">' + esc(s.a.legal ? s.a.desc : s.a.why) + '</td></tr>');
+    });
+    h.push('</tbody></table>');
+    if (pick) {
+      var pickLegs = pick.a.act.type === 'sell' ? legsText(planSell(pick.a.act.value, Dreal.v, i))
+        : (pick.a.act.type === 'swapValue' ? 'A 换 H，金额 ' + money(pick.a.act.value) : '');
+      var gainTail = pick.worst.equity - holdRow.worst.equity;
+      var costUp = Math.max(0, holdRow.best.equity - pick.best.equity);
+      h.push('<div class="action a-sell" style="margin-top:12px"><div class="kind">建议 · ' + esc(pick.a.name) + '</div>' +
+        '<div class="main">' + (pickLegs ? esc(pickLegs) + '（约 ' + money(pick.a.act.value || 0) + '）' : esc(pick.a.desc)) + '</div>' +
+        '<div class="why">走到最差档「' + esc(pick.worst.b.name) + '」时权益 ' + money(pick.worst.equity) + '，比不动多保 ' + money(Math.max(0, gainTail)) +
+        '；代价是走到最好档「' + esc(pick.best.b.name) + '」时少赚 ' + money(costUp) + '。' +
+        (gainTail <= 0 ? '（当前条件下这个动作没有尾部优势，可以不动。）' : '') +
+        (gainTail > 0 && costUp > gainTail ? '注意：上行代价大于尾部保护，尾部优先的排序下仍然选它；如果你更看重上行，不动也完全站得住。' : '') +
+        '</div>' +
+        '<div class="dl">执行：' + esc(pick.a.id === 'hold' ? '保持不动，等关口' : (Dreal.primary.deadline || '触发当日或次日')) + '</div></div>');
+    }
+    h.push('<div class="hint">排序看的是「最差那一档你剩多少钱」，不是平均收益。越界动作只列出来让你看到代价，不参与推荐。这个比较不含任何方向判断。</div></div>');
+
+    /* ---------- 证伪条件 ---------- */
+    var trailPx = Dreal.peak ? Dreal.peak * (1 - Dreal.trail) : null;
+    var hardPx = Dreal.v.pA * (1 + ((1 - Dreal.hard) / (1 + Dreal.v.gain) - 1));
+    h.push('<div class="card"><h2>这个建议什么时候是错的</h2><div class="list">');
+    if (trailPx) h.push('· 跌破移动止损 <b>' + fmt(trailPx) + '</b>：硬规则优先，参谋部建议立即作废 ' +
+      '<button class="btn sm ghost" data-playpx="' + trailPx.toFixed(2) + '" data-playdir="down" data-playname="移动止损">存为预案</button><br>');
+    h.push('· 跌破硬止损 <b>' + fmt(hardPx) + '</b>：同上，无条件执行 ' +
+      '<button class="btn sm ghost" data-playpx="' + hardPx.toFixed(2) + '" data-playdir="down" data-playname="硬止损">存为预案</button><br>');
+    h.push('· 状态从「' + esc(Dreal.f.state) + '」切换，或 MACD 死叉：条件变了，整张分布作废重算<br>');
+    h.push('· 样本数跌到 30 以下（当前 ' + fb.n + '）：只当参考，不要据此行动<br>');
+    h.push('· 你加仓或换仓：周期起点会推到今天，档位进度清零<br>');
+    h.push('</div><div class="hint">参谋部只在规则允许的范围内排序，不能推翻决策页的硬约束。决策页是「规则逼你做的」，这里是「规则之内哪个更优」。</div></div>');
+
+    /* ---------- 自行推演（沙盘，默认折叠） ---------- */
+    h.push('<details style="margin-bottom:14px"><summary style="cursor:pointer;font-size:13px;color:var(--tx2);padding:6px 0">自行推演（沙盘）<span class="tag">想自己拖假设时展开</span></summary>');
+    h.push('<div class="card" style="margin-top:8px"><h2>沙盘推演 <span class="tag">假设 → 结果 · 确定性推演，不预测涨跌</span></h2>');
     h.push('<div class="grid g3" style="margin-bottom:12px">');
     h.push(staffSlider('A 股价格（元）', 'sf_a', STAFF.a, Math.max(1, scn.a * 0.6), scn.a * 1.4, 0.01, fmt(STAFF.a)));
     h.push(staffSlider('H 股价格（HKD）', 'sf_h', STAFF.h, Math.max(1, scn.h * 0.6), scn.h * 1.4, 0.01, fmt(STAFF.h)));
@@ -3211,6 +3410,7 @@ details[open] summary:before{content:"▾ "}
     if (bo && bo.hit) notes.push('财报静默期：' + esc(bo.event.title) + ' ' + bo.event.date + '，期间禁止加仓');
     if (notes.length) h.push('<div class="warnbox" style="margin-top:12px">' + notes.join('<br>') + '</div>');
     h.push('<div class="hint">沙盘只回答「如果这样做会怎样」，不回答「该不该这样做」。所有数字由规则引擎确定性算出，换一台设备重算结果完全一致。卖出后的成本按券商摊薄口径会变，沙盘未模拟这一项。</div></div>');
+    h.push('</details>');
 
     /* ---------- ② 触发路线图 ---------- */
     h.push('<div class="card"><h2>触发路线图 <span class="tag">按离现价远近排序 · ATR ' + fmt(road.atr) + ' 元/日</span></h2>');
@@ -3225,27 +3425,6 @@ details[open] summary:before{content:"▾ "}
     });
     h.push('</tbody></table>');
     h.push('<div class="hint">「约需」＝价格距离 ÷ 当前 ATR，是波动率换算，不是预测：它只说明按最近的日波动幅度大约几天能走到，不代表一定会走到。路线图不含时间止损与财报静默期，这两项见沙盘推演。</div></div>');
-
-    /* ---------- ③ 概率换算 ---------- */
-    h.push('<div class="card"><h2>概率换算 <span class="tag">历史频率，不是预测 · 不触发任何动作</span></h2>');
-    h.push('<div class="row" style="flex-wrap:wrap;margin-bottom:10px"><span class="note">条件：</span><div class="seg sm" id="sf_cond">');
-    [['state', '状态'], ['state+macd', '状态+MACD'], ['rsi', 'RSI'], ['kdj', 'KDJ'], ['wr', 'WR']].forEach(function (o) {
-      h.push('<button data-c="' + o[0] + '" class="' + (STAFF.cond === o[0] ? 'on' : '') + '">' + o[1] + '</button>');
-    });
-    h.push('</div><span class="note">窗口：</span><div class="seg sm" id="sf_hz">');
-    [10, 20, 40].forEach(function (hh) { h.push('<button data-h="' + hh + '" class="' + (STAFF.hz === hh ? 'on' : '') + '">' + hh + ' 日</button>'); });
-    h.push('</div></div>');
-    h.push('<div class="note" style="margin-bottom:8px">当前条件：<b>' + esc(condLabel(STAFF.cond, i)) + '</b></div>');
-    h.push('<table><thead><tr><th>关口</th><th class="num">需要涨跌</th><th class="num">' + STAFF.hz + ' 日内触及频率</th><th class="num">样本</th><th>读法</th></tr></thead><tbody>');
-    road.rows.forEach(function (r) {
-      var t = touchFreq(r.dist, STAFF.hz, STAFF.cond, r.dir);
-      var read = t.freq == null ? '样本不足' : (t.freq >= 0.5 ? '历史上过半情况会摸到' : t.freq >= 0.25 ? '历史上约四分之一会摸到' : '历史上较少摸到');
-      h.push('<tr><td>' + esc(r.kind) + (r.passed ? ' <span class="chip warn">已越过</span>' : '') + '</td><td class="num ' + (r.dist > 0 ? 'up' : 'down') + '">' + pct(r.dist) + '</td>' +
-        '<td class="num"><b>' + (r.passed ? '—' : (t.freq == null ? '—' : pctp(t.freq, 0))) + '</b></td>' +
-        '<td class="num">' + (r.passed ? '—' : t.n) + '</td><td class="muted">' + (r.passed ? '已经在现价之上/之下，这条频率没有参考意义' : read) + '</td></tr>');
-    });
-    h.push('</tbody></table>');
-    h.push('<div class="hint">这是「历史上同样条件下发生过什么」的频率，不是「接下来会发生什么」的概率。样本低于 30 个时只当参考。它不参与任何决策，也不会触发任何动作。</div></div>');
 
     /* ---------- ④ 预案清单 ---------- */
     var play = loadPlaybook(), pxNow = Dreal.v.pA;
@@ -3326,6 +3505,18 @@ details[open] summary:before{content:"▾ "}
         var d = el('pl_dir'), p = el('pl_px'), a = el('pl_act'), n = el('pl_note');
         if (d && r) { d.value = r.dir; p.value = r.price.toFixed(2); a.value = r.kind; n.value = r.note; }
         if (p) p.focus();
+        return;
+      }
+      var sp = e.target.closest('button[data-playpx]');
+      if (sp) {
+        var d2 = el('pl_dir'), p2 = el('pl_px'), a2 = el('pl_act'), n2 = el('pl_note');
+        if (p2) {
+          d2.value = sp.getAttribute('data-playdir') || 'down';
+          p2.value = sp.getAttribute('data-playpx');
+          a2.value = (sp.getAttribute('data-playname') || '') + '：无条件执行';
+          n2.value = '参谋部证伪条件';
+          p2.focus();
+        }
         return;
       }
       var dl = e.target.closest('button[data-del]');
@@ -4436,6 +4627,38 @@ details[open] summary:before{content:"▾ "}
           playbookHit(back[0], 95) && !playbookHit(back[0], 105);
         if (keep === null) localStorage.removeItem(LS_PLAY); else localStorage.setItem(LS_PLAY, keep);
         return okRound;
+      } catch (e) { return false; }
+    })(), '');
+
+    ok('参谋部：五档走势频率之和为 1 且按频率排序（构造输入）', (function () {
+      try {
+        var fb = forwardBuckets(20, 'state');
+        var sum = fb.buckets.reduce(function (s, b) { return s + b.freq; }, 0);
+        var sorted = fb.buckets.slice().sort(function (x, y) { return y.freq - x.freq; });
+        return fb.n > 0 && Math.abs(sum - 1) < 1e-6 && sorted[0].freq > 0 &&
+          fb.buckets.every(function (b) { return b.n === 0 || (b.median >= b.loRet && b.median <= b.hiRet); });
+      } catch (e) { return false; }
+    })(), '');
+
+    ok('参谋部：动作扫描覆盖全部候选且推荐只来自合规动作（构造输入）', (function () {
+      try {
+        var D = decide(N - 1);
+        var fb = forwardBuckets(20, 'state');
+        var acts = staffActionList(D);
+        var sw = staffSweep(D, fb, acts);
+        var pick = sw.filter(function (s) { return s.a.legal; }).sort(function (x, y) { return y.worst.equity - x.worst.equity; })[0];
+        return sw.length === acts.length && sw.every(function (s) { return s.worst.equity <= s.best.equity; }) &&
+          pick && pick.a.legal && acts.some(function (a) { return !a.legal; });
+      } catch (e) { return false; }
+    })(), '');
+
+    ok('参谋部：走势确认信号非空（构造输入）', (function () {
+      try {
+        var D = decide(N - 1);
+        return ['大涨', '大跌', '震荡', '上涨', '下跌'].every(function (n) {
+          var s = pathSignal(n, D);
+          return typeof s === 'string' && s.length > 4 && s.indexOf('undefined') < 0 && s.indexOf('NaN') < 0;
+        });
       } catch (e) { return false; }
     })(), '');
 
