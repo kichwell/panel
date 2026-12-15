@@ -2,10 +2,11 @@ name: auto-update
 
 on:
   schedule:
-    # 每个交易日 16:20 CST（08:20 UTC）全量更新，确保收盘数据已定稿：A/H 日线 + 汇率 + 新闻 + 重建
+    # 交易日 16:20 CST（08:20 UTC）全量更新，确保收盘数据已定稿
     - cron: "20 8 * * 1-5"
-    # 每小时第 5 分钟只刷新新闻（不抓行情，避免把盘中半根K线写库）
-    - cron: "5 * * * *"
+    # 21:20 CST（13:20 UTC）兜底重跑一次：GitHub 的定时器会漏跑或延迟。
+    # 如果上一轮已经成功推送，这轮抓不到新数据就什么都不提交（幂等）。
+    - cron: "20 13 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -25,22 +26,23 @@ jobs:
         with:
           python-version: "3.11"
 
+      # data/anker.db 被 gitignore，CI 每次都是空库。
+      # 必须先从原始 CSV 建库，再抓行情：fetch 靠本地历史做「增量合并 + 前复权一致性校验」，
+      # 空库时这两道保护全部失效，兜底数据源（腾讯只有 1442 根）会把 1529 根的历史直接截断。
+      - name: 从原始 CSV 重建数据库
+        run: python3 -m src.cli ingest --from-raw
+
+      # fetch 自身会丢弃未收盘的半根K线（16:15 CST 之前不写当天），所以任何时间跑都安全。
+      # 不再用 github.event.schedule 判断是否跳过 —— 那个判断在 GitHub 上并不可靠，
+      # 曾经导致该抓行情的那一轮被跳过。
       - name: 抓行情与汇率
-        if: github.event.schedule != '5 * * * *'
         run: python3 -m src.cli fetch || echo "fetch 失败，保留旧数据"
 
       - name: 抓财报
-        if: github.event.schedule != '5 * * * *'
         run: python3 -m src.finance || echo "finance 失败，保留旧数据"
 
       - name: 抓新闻与公告
         run: python3 -m src.cli news || echo "news 失败，保留旧快照"
-
-      # data/anker.db 被 gitignore，CI 每次都是空库。
-      # 抓行情的步骤一旦被跳过（小时任务）或失败，build 会直接退出，
-      # 导致日线、新闻、估值全部停止提交。这里始终从原始 CSV 重建，保证库一定可用。
-      - name: 从原始 CSV 重建数据库
-        run: python3 -m src.cli ingest --from-raw
 
       - name: 重建
         run: |
