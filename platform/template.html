@@ -14,7 +14,7 @@
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{overflow-x:hidden;max-width:100vw}
+body{overflow-x:clip;max-width:100vw}
 body{
   background:radial-gradient(1200px 600px at 20% -10%,#16233a 0%,transparent 60%),var(--bg);
   color:var(--tx);font:14px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro SC","PingFang SC","Helvetica Neue",Arial,sans-serif;
@@ -204,7 +204,7 @@ details[open] summary:before{content:"▾ "}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
 
 /* ================= 毛玻璃层：覆盖原有实心卡片 ================= */
-:root{--glass-line:rgba(255,255,255,.1);--glass-hi:rgba(255,255,255,.16)}
+:root{--glass-line:rgba(255,255,255,.1);--glass-hi:rgba(255,255,255,.16);--bar-h:48px}
 body{background:#06090f}
 .amb{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
 .amb i{position:absolute;border-radius:50%;filter:blur(120px);opacity:.4;animation:drift 28s ease-in-out infinite alternate}
@@ -234,8 +234,8 @@ nav.tabs{background:rgba(14,20,31,.52);border:1px solid var(--glass-line);box-sh
   backdrop-filter:blur(26px) saturate(170%);-webkit-backdrop-filter:blur(26px) saturate(170%)}
 #tip{background:rgba(12,17,25,.82);border-color:var(--glass-line);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
 
-/* 顶部卡片：持仓 + A/H 分时三栏，滚动后收缩成顶部栏 */
-#hero{position:sticky;top:0;z-index:60;padding:16px 18px;margin-bottom:16px;transition:padding .24s ease,background .24s ease}
+/* 顶部卡片：持仓 + A/H 分时三栏（留在文档流里，高度永不变，杜绝内容跳动） */
+#hero{padding:16px 18px;margin-bottom:16px}
 .hero-grid{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:stretch}
 .hero-pos{padding:12px 14px;border:1px solid var(--glass-line);border-radius:10px;background:rgba(15,21,33,.42);
   display:flex;flex-direction:column;justify-content:space-between;gap:8px;
@@ -245,22 +245,35 @@ nav.tabs{background:rgba(14,20,31,.52);border:1px solid var(--glass-line);box-sh
 .hero-pos .hp-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12.5px}
 .hero-pos .hp-k{color:var(--tx3);font-size:11.5px;white-space:nowrap}
 .hero-pos .hp-v{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
-.hero-bar{display:none}
-#hero.compact{padding:8px 14px;background:rgba(9,13,21,.78)}
-#hero.compact .hero-grid{display:none}
-#hero.compact .hero-bar{display:flex;align-items:center;gap:16px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-#hero.compact .hero-bar::-webkit-scrollbar{display:none}
-.hero-bar .hb-i{display:flex;align-items:baseline;gap:6px;white-space:nowrap}
-.hero-bar .hb-k{color:var(--tx3);font-size:11px}
-.hero-bar .hb-v{font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}
-.hero-bar .hb-spark{width:66px;height:22px;flex:none}
-.hero-bar .hb-sep{width:1px;height:16px;background:var(--glass-line);flex:none}
+
+/* 第一层顶栏：fixed + transform 滑入，不占文档流，动画只走合成层，不会掉帧也不会顶动内容 */
+#topbar{position:fixed;left:0;right:0;top:0;z-index:70;padding:9px 22px;min-height:var(--bar-h);
+  display:flex;align-items:center;
+  background:rgba(9,13,21,.66);border-bottom:1px solid var(--glass-line);
+  box-shadow:0 14px 34px -22px rgba(0,0,0,.9);
+  backdrop-filter:blur(24px) saturate(175%);-webkit-backdrop-filter:blur(24px) saturate(175%);
+  transform:translate3d(0,-104%,0);opacity:0;pointer-events:none;
+  transition:transform .3s cubic-bezier(.22,.8,.26,1),opacity .2s ease}
+#topbar.show{transform:translate3d(0,0,0);opacity:1;pointer-events:auto}
+#topbar .tb-in{flex:1;max-width:1196px;margin:0 auto;display:flex;align-items:center;gap:16px;
+  flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+#topbar .tb-in::-webkit-scrollbar{display:none}
+.hb-i{display:flex;align-items:baseline;gap:6px;white-space:nowrap}
+.hb-k{color:var(--tx3);font-size:11px}
+.hb-v{font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}
+.hb-spark{width:66px;height:22px;flex:none}
+.hb-sep{width:1px;height:16px;background:var(--glass-line);flex:none}
+
+/* 第二层：页签栏磁吸在顶栏下方 */
+nav.tabs{position:sticky;top:0;z-index:60;transition:top .3s cubic-bezier(.22,.8,.26,1)}
+body.has-bar nav.tabs{top:var(--bar-h)}
 @media(max-width:1180px){.hero-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.hero-pos{grid-column:1/-1}}
 @media(max-width:640px){.hero-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
 <div class="amb"><i></i><i></i><i></i></div>
+<div id="topbar"><div class="tb-in" id="topbarIn"></div></div>
 <div class="wrap">
   <header class="top">
     <div class="brand">
@@ -288,7 +301,6 @@ nav.tabs{background:rgba(14,20,31,.52);border:1px solid var(--glass-line);box-sh
         <div id="intraBoxH"></div>
       </section>
     </div>
-    <div class="hero-bar" id="heroBar"></div>
   </section>
 
   <nav class="tabs" id="tabs">

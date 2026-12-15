@@ -1777,7 +1777,7 @@
   }
 
   function renderHero() {
-    var pos = el('heroPos'), bar = el('heroBar');
+    var pos = el('heroPos'), bar = el('topbarIn');
     if (!pos || !bar) return;
     var i = N - 1, v = valuate(i), f = F[i];
     var prevA = N > 1 ? B.c[N - 2] : B.c[i];
@@ -1808,16 +1808,18 @@
       '<div class="hb-i"><span class="hb-k">状态</span><span class="hb-v">' + esc(f.state) + '</span></div>';
   }
 
-  (function bindHeroScroll() {
-    var hero = el('hero');
-    if (!hero) return;
-    var last = false;
+  /* 顶栏与页签栏的磁吸：只切换 class，动画全部走 transform / opacity 合成层，
+     大卡片留在文档流里高度不变，所以滚动时下方内容不会被顶动。 */
+  (function bindTopbar() {
+    var bar = el('topbar');
+    if (!bar) return;
+    var on = false;
     function onScroll() {
       var want = window.scrollY > 150;
-      if (want === last) return;
-      last = want;
-      hero.classList.toggle('compact', want);
-      if (!want) Object.keys(INTRA_MARKETS).forEach(renderIntradayBox);
+      if (want === on) return;
+      on = want;
+      bar.classList.toggle('show', want);
+      document.body.classList.toggle('has-bar', want);
     }
     window.addEventListener('scroll', onScroll, { passive: true });
     onScroll();
