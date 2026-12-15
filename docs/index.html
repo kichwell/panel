@@ -202,9 +202,65 @@ details[open] summary:before{content:"▾ "}
 .news-src{color:var(--tx3);font-size:11px;white-space:nowrap}
 .live-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--up);margin-right:5px;box-shadow:0 0 0 3px rgba(47,208,122,.15);animation:pulse 2s infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+
+/* ================= 毛玻璃层：覆盖原有实心卡片 ================= */
+:root{--glass-line:rgba(255,255,255,.1);--glass-hi:rgba(255,255,255,.16)}
+body{background:#06090f}
+.amb{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
+.amb i{position:absolute;border-radius:50%;filter:blur(120px);opacity:.4;animation:drift 28s ease-in-out infinite alternate}
+.amb i:nth-child(1){width:540px;height:540px;left:-140px;top:-180px;background:#1d4ed8}
+.amb i:nth-child(2){width:480px;height:480px;right:-160px;top:8%;background:#0e7490;animation-delay:-9s}
+.amb i:nth-child(3){width:580px;height:580px;left:26%;bottom:-240px;background:#4c1d95;animation-delay:-18s}
+@keyframes drift{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(46px,-34px,0) scale(1.12)}}
+.amb::after{content:"";position:absolute;inset:0;
+  background-image:linear-gradient(rgba(255,255,255,.03) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.03) 1px,transparent 1px);
+  background-size:46px 46px;-webkit-mask-image:radial-gradient(circle at 50% 26%,#000 28%,transparent 78%);mask-image:radial-gradient(circle at 50% 26%,#000 28%,transparent 78%)}
+
+.card{background:linear-gradient(180deg,rgba(34,45,66,.5),rgba(13,19,30,.44));border:1px solid var(--glass-line);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 24px 48px -30px rgba(0,0,0,.92);
+  backdrop-filter:blur(20px) saturate(165%);-webkit-backdrop-filter:blur(20px) saturate(165%)}
+.intra-panel{background:rgba(15,21,33,.42);border:1px solid var(--glass-line);
+  backdrop-filter:blur(14px) saturate(150%);-webkit-backdrop-filter:blur(14px) saturate(150%)}
+nav.tabs{background:rgba(14,20,31,.52);border:1px solid var(--glass-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.07);
+  backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%)}
+.status-bar,.pill{background:rgba(16,22,34,.52);border-color:var(--glass-line);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.action{background:linear-gradient(135deg,rgba(36,48,72,.56),rgba(17,24,37,.46));border-color:var(--glass-line);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.btn{background:rgba(30,41,59,.62);border-color:var(--glass-line)}
+.btn:hover{background:rgba(44,58,84,.72)}
+.seg{background:rgba(13,19,29,.56);border-color:var(--glass-line)}
+.intra-card{background:rgba(15,21,33,.74);border-color:var(--glass-line);
+  backdrop-filter:blur(26px) saturate(170%);-webkit-backdrop-filter:blur(26px) saturate(170%)}
+#tip{background:rgba(12,17,25,.82);border-color:var(--glass-line);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+
+/* 顶部卡片：持仓 + A/H 分时三栏，滚动后收缩成顶部栏 */
+#hero{position:sticky;top:0;z-index:60;padding:16px 18px;margin-bottom:16px;transition:padding .24s ease,background .24s ease}
+.hero-grid{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:stretch}
+.hero-pos{padding:12px 14px;border:1px solid var(--glass-line);border-radius:10px;background:rgba(15,21,33,.42);
+  display:flex;flex-direction:column;justify-content:space-between;gap:8px;
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.hero-pos .hp-t{font-size:11px;color:var(--tx3);letter-spacing:.4px}
+.hero-pos .hp-big{font-size:22px;font-weight:600;letter-spacing:.2px;font-variant-numeric:tabular-nums;line-height:1.2}
+.hero-pos .hp-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12.5px}
+.hero-pos .hp-k{color:var(--tx3);font-size:11.5px;white-space:nowrap}
+.hero-pos .hp-v{font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+.hero-bar{display:none}
+#hero.compact{padding:8px 14px;background:rgba(9,13,21,.78)}
+#hero.compact .hero-grid{display:none}
+#hero.compact .hero-bar{display:flex;align-items:center;gap:16px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+#hero.compact .hero-bar::-webkit-scrollbar{display:none}
+.hero-bar .hb-i{display:flex;align-items:baseline;gap:6px;white-space:nowrap}
+.hero-bar .hb-k{color:var(--tx3);font-size:11px}
+.hero-bar .hb-v{font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}
+.hero-bar .hb-spark{width:66px;height:22px;flex:none}
+.hero-bar .hb-sep{width:1px;height:16px;background:var(--glass-line);flex:none}
+@media(max-width:1180px){.hero-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.hero-pos{grid-column:1/-1}}
+@media(max-width:640px){.hero-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
+<div class="amb"><i></i><i></i><i></i></div>
 <div class="wrap">
   <header class="top">
     <div class="brand">
@@ -220,8 +276,9 @@ details[open] summary:before{content:"▾ "}
     </div>
   </header>
 
-  <section class="card" id="globalIntra">
-    <div class="intra-grid">
+  <section class="card" id="hero">
+    <div class="hero-grid">
+      <div class="hero-pos" id="heroPos"></div>
       <section class="intra-panel" aria-labelledby="intraHeadingA">
         <h3 id="intraHeadingA">A 股 · 300866 <span>CNY</span></h3>
         <div id="intraBoxA"></div>
@@ -231,6 +288,7 @@ details[open] summary:before{content:"▾ "}
         <div id="intraBoxH"></div>
       </section>
     </div>
+    <div class="hero-bar" id="heroBar"></div>
   </section>
 
   <nav class="tabs" id="tabs">
@@ -330,6 +388,7 @@ details[open] summary:before{content:"▾ "}
         if (!LIVE.ok) LIVE.err = '解析失败';
       } catch (e) { LIVE.ok = false; LIVE.err = e.message; }
       renderHeader();
+      renderHero();
       renderDecision();
       if (S.tab === 'market') { refreshPosCard(); renderDayStats(); renderValuation(); }
     }, function () { LIVE.ok = false; LIVE.err = '请求失败'; renderHeader(); });
@@ -1568,6 +1627,7 @@ details[open] summary:before{content:"▾ "}
       INTRA_PENDING[mk] = false;
       INTRA_LIVE[mk] = data || { err: true };
       renderIntradayBox(mk);
+      renderHero();
     }
     sc.onload = function () { finish(parseIntradayBox(window[name], market)); };
     sc.onerror = function () { finish(null); };
@@ -2017,6 +2077,72 @@ details[open] summary:before{content:"▾ "}
         : stale ? ' <span class="amber">（超过 1 天）</span>'
           : FRESH.isBot ? '' : ' <span class="muted">（非自动任务）</span>');
   }
+
+  /* ================= 顶部卡片：持仓 + 分时，滚动后收缩成顶部栏 ================= */
+  function heroSpark(mk, w, hgt) {
+    var d = INTRA_LIVE[mk];
+    if (!d || d.err || !d.pts || d.pts.length < 2) return '<span class="muted" style="font-size:11px">—</span>';
+    var pts = d.pts, pre = d.pre || pts[0].c, lo = Infinity, hi = -Infinity;
+    pts.forEach(function (p) { lo = Math.min(lo, p.c); hi = Math.max(hi, p.c); });
+    lo = Math.min(lo, pre); hi = Math.max(hi, pre);
+    var span = (hi - lo) || 1;
+    var path = pts.map(function (p, k) {
+      return (k ? 'L' : 'M') + (k / (pts.length - 1) * w).toFixed(1) + ',' + (hgt - (p.c - lo) / span * hgt).toFixed(1);
+    }).join('');
+    var last = pts[pts.length - 1].c;
+    var col = last >= pre ? '#ff5a68' : '#2fd07a';
+    var py = (hgt - (pre - lo) / span * hgt).toFixed(1);
+    return '<svg class="hb-spark" viewBox="0 0 ' + w + ' ' + hgt + '" preserveAspectRatio="none" aria-hidden="true">' +
+      '<line x1="0" y1="' + py + '" x2="' + w + '" y2="' + py + '" stroke="rgba(255,255,255,.28)" stroke-width="1" stroke-dasharray="2 2"/>' +
+      '<path d="' + path + '" fill="none" stroke="' + col + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  }
+
+  function renderHero() {
+    var pos = el('heroPos'), bar = el('heroBar');
+    if (!pos || !bar) return;
+    var i = N - 1, v = valuate(i), f = F[i];
+    var prevA = N > 1 ? B.c[N - 2] : B.c[i];
+    var prevH = N > 1 ? hPriceAt(N - 2) : v.pH;
+    var chgA = prevA ? v.pA / prevA - 1 : null;
+    var chgH = prevH ? v.pH / prevH - 1 : null;
+
+    pos.innerHTML =
+      '<div class="hp-t">当前持仓 · ' + B.d[i] + ' 收盘基准</div>' +
+      '<div><div class="hp-big">' + money(v.equity) + '</div>' +
+      '<div class="hp-row"><span class="hp-k">整体浮盈</span><span class="hp-v ' + cls(v.gain) + '">' + pct(v.gain) + '</span></div></div>' +
+      '<div class="hp-row"><span class="hp-k">A 股 ' + v.a.shares + ' 股</span>' +
+      '<span class="hp-v">' + fmt(v.pA) + ' <span class="' + cls(chgA) + '">' + pct(chgA) + '</span> · ' + money(v.vA) + '</span></div>' +
+      '<div class="hp-row"><span class="hp-k">港股通 ' + v.h.shares + ' 股</span>' +
+      '<span class="hp-v">' + fmt(v.pH) + ' <span class="' + cls(chgH) + '">' + pct(chgH) + '</span> · ' + money(v.vH) + '</span></div>' +
+      '<div class="hp-row"><span class="hp-k">现金 ' + pctp(v.wCash) + '</span><span class="hp-v">' + money(v.cash) + '</span></div>';
+
+    bar.innerHTML =
+      '<div class="hb-i"><span class="hb-k">权益</span><span class="hb-v">' + money(v.equity) + '</span></div>' +
+      '<div class="hb-i"><span class="hb-k">浮盈</span><span class="hb-v ' + cls(v.gain) + '">' + pct(v.gain) + '</span></div>' +
+      '<span class="hb-sep"></span>' +
+      '<div class="hb-i"><span class="hb-k">A</span><span class="hb-v">' + fmt(v.pA) + '</span>' +
+      '<span class="hb-v ' + cls(chgA) + '">' + pct(chgA) + '</span>' + heroSpark('A', 66, 22) + '</div>' +
+      '<div class="hb-i"><span class="hb-k">H</span><span class="hb-v">' + fmt(v.pH) + '</span>' +
+      '<span class="hb-v ' + cls(chgH) + '">' + pct(chgH) + '</span>' + heroSpark('H', 66, 22) + '</div>' +
+      '<span class="hb-sep"></span>' +
+      '<div class="hb-i"><span class="hb-k">现金</span><span class="hb-v">' + pctp(v.wCash) + '</span></div>' +
+      '<div class="hb-i"><span class="hb-k">状态</span><span class="hb-v">' + esc(f.state) + '</span></div>';
+  }
+
+  (function bindHeroScroll() {
+    var hero = el('hero');
+    if (!hero) return;
+    var last = false;
+    function onScroll() {
+      var want = window.scrollY > 150;
+      if (want === last) return;
+      last = want;
+      hero.classList.toggle('compact', want);
+      if (!want) Object.keys(INTRA_MARKETS).forEach(renderIntradayBox);
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+  })();
 
   function renderHeader() {
     var st;
@@ -3308,7 +3434,7 @@ details[open] summary:before{content:"▾ "}
     paths.forEach(function (p) {
       h.push('<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">' +
         '<span>' + esc(p.b.label) + '</span><span class="muted">' + p.b.n + ' 个 · ' + pctp(p.b.freq, 0) + '</span></div>' +
-        '<div class="bar"><i style="width:' + (p.b.freq * 100).toFixed(1) + '%;background:' + (p.b.median > 0 ? '#2fd07a' : '#ff5a68') + '"></i></div></div>');
+        '<div class="bar"><i style="width:' + (p.b.freq * 100).toFixed(1) + '%;background:' + (p.b.median > 0 ? '#ff5a68' : '#2fd07a') + '"></i></div></div>');
     });
     h.push('<div class="hint">这是历史上同样条件下的频率，不是对接下来走势的预测。样本低于 30 个时只当参考。</div></div>');
 
@@ -4230,7 +4356,7 @@ details[open] summary:before{content:"▾ "}
   }
 
   function renderAll() {
-    renderHeader(); renderDecision(); renderStaff(); renderMarket(); renderRules(); renderResearch(); renderNews(); renderFinance(); renderReview();
+    renderHeader(); renderHero(); renderDecision(); renderStaff(); renderMarket(); renderRules(); renderResearch(); renderNews(); renderFinance(); renderReview();
     switchTab(S.tab);
   }
 

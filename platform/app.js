@@ -67,6 +67,7 @@
         if (!LIVE.ok) LIVE.err = '解析失败';
       } catch (e) { LIVE.ok = false; LIVE.err = e.message; }
       renderHeader();
+      renderHero();
       renderDecision();
       if (S.tab === 'market') { refreshPosCard(); renderDayStats(); renderValuation(); }
     }, function () { LIVE.ok = false; LIVE.err = '请求失败'; renderHeader(); });
@@ -1305,6 +1306,7 @@
       INTRA_PENDING[mk] = false;
       INTRA_LIVE[mk] = data || { err: true };
       renderIntradayBox(mk);
+      renderHero();
     }
     sc.onload = function () { finish(parseIntradayBox(window[name], market)); };
     sc.onerror = function () { finish(null); };
@@ -1754,6 +1756,72 @@
         : stale ? ' <span class="amber">（超过 1 天）</span>'
           : FRESH.isBot ? '' : ' <span class="muted">（非自动任务）</span>');
   }
+
+  /* ================= 顶部卡片：持仓 + 分时，滚动后收缩成顶部栏 ================= */
+  function heroSpark(mk, w, hgt) {
+    var d = INTRA_LIVE[mk];
+    if (!d || d.err || !d.pts || d.pts.length < 2) return '<span class="muted" style="font-size:11px">—</span>';
+    var pts = d.pts, pre = d.pre || pts[0].c, lo = Infinity, hi = -Infinity;
+    pts.forEach(function (p) { lo = Math.min(lo, p.c); hi = Math.max(hi, p.c); });
+    lo = Math.min(lo, pre); hi = Math.max(hi, pre);
+    var span = (hi - lo) || 1;
+    var path = pts.map(function (p, k) {
+      return (k ? 'L' : 'M') + (k / (pts.length - 1) * w).toFixed(1) + ',' + (hgt - (p.c - lo) / span * hgt).toFixed(1);
+    }).join('');
+    var last = pts[pts.length - 1].c;
+    var col = last >= pre ? '#ff5a68' : '#2fd07a';
+    var py = (hgt - (pre - lo) / span * hgt).toFixed(1);
+    return '<svg class="hb-spark" viewBox="0 0 ' + w + ' ' + hgt + '" preserveAspectRatio="none" aria-hidden="true">' +
+      '<line x1="0" y1="' + py + '" x2="' + w + '" y2="' + py + '" stroke="rgba(255,255,255,.28)" stroke-width="1" stroke-dasharray="2 2"/>' +
+      '<path d="' + path + '" fill="none" stroke="' + col + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  }
+
+  function renderHero() {
+    var pos = el('heroPos'), bar = el('heroBar');
+    if (!pos || !bar) return;
+    var i = N - 1, v = valuate(i), f = F[i];
+    var prevA = N > 1 ? B.c[N - 2] : B.c[i];
+    var prevH = N > 1 ? hPriceAt(N - 2) : v.pH;
+    var chgA = prevA ? v.pA / prevA - 1 : null;
+    var chgH = prevH ? v.pH / prevH - 1 : null;
+
+    pos.innerHTML =
+      '<div class="hp-t">当前持仓 · ' + B.d[i] + ' 收盘基准</div>' +
+      '<div><div class="hp-big">' + money(v.equity) + '</div>' +
+      '<div class="hp-row"><span class="hp-k">整体浮盈</span><span class="hp-v ' + cls(v.gain) + '">' + pct(v.gain) + '</span></div></div>' +
+      '<div class="hp-row"><span class="hp-k">A 股 ' + v.a.shares + ' 股</span>' +
+      '<span class="hp-v">' + fmt(v.pA) + ' <span class="' + cls(chgA) + '">' + pct(chgA) + '</span> · ' + money(v.vA) + '</span></div>' +
+      '<div class="hp-row"><span class="hp-k">港股通 ' + v.h.shares + ' 股</span>' +
+      '<span class="hp-v">' + fmt(v.pH) + ' <span class="' + cls(chgH) + '">' + pct(chgH) + '</span> · ' + money(v.vH) + '</span></div>' +
+      '<div class="hp-row"><span class="hp-k">现金 ' + pctp(v.wCash) + '</span><span class="hp-v">' + money(v.cash) + '</span></div>';
+
+    bar.innerHTML =
+      '<div class="hb-i"><span class="hb-k">权益</span><span class="hb-v">' + money(v.equity) + '</span></div>' +
+      '<div class="hb-i"><span class="hb-k">浮盈</span><span class="hb-v ' + cls(v.gain) + '">' + pct(v.gain) + '</span></div>' +
+      '<span class="hb-sep"></span>' +
+      '<div class="hb-i"><span class="hb-k">A</span><span class="hb-v">' + fmt(v.pA) + '</span>' +
+      '<span class="hb-v ' + cls(chgA) + '">' + pct(chgA) + '</span>' + heroSpark('A', 66, 22) + '</div>' +
+      '<div class="hb-i"><span class="hb-k">H</span><span class="hb-v">' + fmt(v.pH) + '</span>' +
+      '<span class="hb-v ' + cls(chgH) + '">' + pct(chgH) + '</span>' + heroSpark('H', 66, 22) + '</div>' +
+      '<span class="hb-sep"></span>' +
+      '<div class="hb-i"><span class="hb-k">现金</span><span class="hb-v">' + pctp(v.wCash) + '</span></div>' +
+      '<div class="hb-i"><span class="hb-k">状态</span><span class="hb-v">' + esc(f.state) + '</span></div>';
+  }
+
+  (function bindHeroScroll() {
+    var hero = el('hero');
+    if (!hero) return;
+    var last = false;
+    function onScroll() {
+      var want = window.scrollY > 150;
+      if (want === last) return;
+      last = want;
+      hero.classList.toggle('compact', want);
+      if (!want) Object.keys(INTRA_MARKETS).forEach(renderIntradayBox);
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+  })();
 
   function renderHeader() {
     var st;
@@ -3045,7 +3113,7 @@
     paths.forEach(function (p) {
       h.push('<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">' +
         '<span>' + esc(p.b.label) + '</span><span class="muted">' + p.b.n + ' 个 · ' + pctp(p.b.freq, 0) + '</span></div>' +
-        '<div class="bar"><i style="width:' + (p.b.freq * 100).toFixed(1) + '%;background:' + (p.b.median > 0 ? '#2fd07a' : '#ff5a68') + '"></i></div></div>');
+        '<div class="bar"><i style="width:' + (p.b.freq * 100).toFixed(1) + '%;background:' + (p.b.median > 0 ? '#ff5a68' : '#2fd07a') + '"></i></div></div>');
     });
     h.push('<div class="hint">这是历史上同样条件下的频率，不是对接下来走势的预测。样本低于 30 个时只当参考。</div></div>');
 
@@ -3967,7 +4035,7 @@
   }
 
   function renderAll() {
-    renderHeader(); renderDecision(); renderStaff(); renderMarket(); renderRules(); renderResearch(); renderNews(); renderFinance(); renderReview();
+    renderHeader(); renderHero(); renderDecision(); renderStaff(); renderMarket(); renderRules(); renderResearch(); renderNews(); renderFinance(); renderReview();
     switchTab(S.tab);
   }
 
