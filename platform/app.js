@@ -1348,7 +1348,8 @@
     var name = '_mi' + (++INTRA_SEQ);
     var sc = document.createElement('script');
     INTRA_PENDING[mk] = true;
-    sc.src = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=' + market.code + '&_var=' + name + '&_=' + Date.now();
+    // 注意：web.ifzq.gtimg.cn 已被腾讯 WAF 拦截（返回 501 拦截页而非 JSONP），必须用无前缀域名
+    sc.src = 'https://ifzq.gtimg.cn/appstock/app/minute/query?code=' + market.code + '&_var=' + name + '&_=' + Date.now();
     function finish(data) {
       clearTimeout(timer);
       sc.onload = sc.onerror = null;
@@ -1401,8 +1402,9 @@
     var line = points.map(function (p, k) {
       return (k ? 'L' : 'M') + p.x.toFixed(1) + ',' + p.y.toFixed(1);
     }).join('');
-    var baseY = Y(pre).toFixed(1);
-    var area = line + 'L' + points[points.length - 1].x.toFixed(1) + ',' + baseY + 'L' + points[0].x.toFixed(1) + ',' + baseY + 'Z';
+    // 面积填充从价格线铺到图底（不再填到昨收线，否则价格单边在昨收下方时会变成一块硬边矩形）
+    var bottomY = (padT + ch).toFixed(1);
+    var area = line + 'L' + points[points.length - 1].x.toFixed(1) + ',' + bottomY + 'L' + points[0].x.toFixed(1) + ',' + bottomY + 'Z';
     var gid = 'intraFill' + mk;
     s.push('<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
       '<stop offset="0" stop-color="' + col + '" stop-opacity=".2"/>' +
