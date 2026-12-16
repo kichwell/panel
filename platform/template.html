@@ -10,7 +10,7 @@
   --line:#232c3d; --line2:#2e3a4f;
   --tx:#e8edf6; --tx2:#98a4b8; --tx3:#5f6b80;
   --up:#2fd07a; --down:#ff5a68; --amber:#ffb020; --blue:#4da3ff; --purple:#a78bfa;
-  --r:14px;
+  --r:14px; --pad-x:22px;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
@@ -20,7 +20,7 @@ body{
   color:var(--tx);font:14px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro SC","PingFang SC","Helvetica Neue",Arial,sans-serif;
   -webkit-font-smoothing:antialiased;min-height:100%;
 }
-.wrap{max-width:1240px;margin:0 auto;padding:22px 22px 60px}
+.wrap{max-width:1240px;margin:0 auto;padding:22px var(--pad-x) 60px}
 header.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:18px;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:12px}
 .brand .logo{height:26px;width:auto;display:block;flex:none}
@@ -56,7 +56,8 @@ nav.tabs button.active{background:linear-gradient(180deg,#2a3d5c,#22304a);color:
 .g5{grid-template-columns:repeat(5,1fr)}
 @media(max-width:900px){.g3,.g4{grid-template-columns:1fr 1fr}.g5{grid-template-columns:1fr 1fr}.g2{grid-template-columns:1fr}}
 @media(max-width:760px){
-  .wrap{padding:14px 12px 44px}
+  :root{--pad-x:12px}
+  .wrap{padding:14px var(--pad-x) 44px}
   .card{overflow-x:auto;padding:14px 14px}
   .card h2{font-size:12px}
   table{font-size:11px}
@@ -264,9 +265,19 @@ nav.tabs{background:rgba(14,20,31,.52);border:1px solid var(--glass-line);box-sh
 .hb-spark{width:66px;height:22px;flex:none}
 .hb-sep{width:1px;height:16px;background:var(--glass-line);flex:none}
 
-/* 第二层：页签栏磁吸在顶栏下方 */
-nav.tabs{position:sticky;top:0;z-index:60;transition:top .3s cubic-bezier(.22,.8,.26,1)}
-body.has-bar nav.tabs{top:var(--bar-h)}
+/* 第二层：整条页签栏吸在顶栏下方。吸住时铺满整个视口宽度，
+   不能再是「卡片浮岛」—— 那样两侧会露出正文，文字从旁边滑过去 */
+#tabBar{position:sticky;top:0;z-index:60;width:100vw;margin-left:calc(50% - 50vw);margin-right:calc(50% - 50vw);
+  padding:8px var(--pad-x);margin-bottom:10px;border-bottom:1px solid transparent;
+  transition:top .3s cubic-bezier(.22,.8,.26,1),background .25s ease,border-color .25s ease,box-shadow .25s ease}
+#tabBar nav.tabs{max-width:1196px;margin:0 auto;box-sizing:border-box}
+#tabBar.stuck{background:rgba(9,13,21,.78);border-bottom-color:var(--glass-line);
+  box-shadow:0 18px 40px -30px rgba(0,0,0,.95);
+  backdrop-filter:blur(24px) saturate(170%);-webkit-backdrop-filter:blur(24px) saturate(170%)}
+#tabBar.stuck nav.tabs{border-color:transparent;background:transparent;box-shadow:none;
+  backdrop-filter:none;-webkit-backdrop-filter:none;border-radius:0;padding:2px 0}
+#tabBar.stuck nav.tabs::before{display:none}
+body.has-bar #tabBar{top:var(--bar-h)}
 @media(max-width:1180px){.hero-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.hero-pos{grid-column:1/-1}}
 @media(max-width:640px){.hero-grid{grid-template-columns:minmax(0,1fr)}}
 
@@ -374,6 +385,7 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
     </div>
   </section>
 
+  <div id="tabBar">
   <nav class="tabs" id="tabs">
     <i id="tabInd"></i>
     <button data-tab="decision" class="active">决策</button>
@@ -385,6 +397,7 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
     <button data-tab="finance">财报</button>
         <button data-tab="review">复盘</button>
   </nav>
+  </div>
 
   <div class="pane active" id="pane-decision"></div>
   <div class="pane" id="pane-staff"></div>

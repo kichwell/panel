@@ -1843,8 +1843,10 @@
     var pos = el('heroPos'), bar = el('topbarIn');
     if (!pos || !bar) return;
     var i = N - 1, v = valuate(i), f = F[i];
-    var prevA = N > 1 ? B.c[N - 2] : B.c[i];
-    var prevH = N > 1 ? hPriceAt(N - 2) : v.pH;
+    // 实时价落在新的一天时（盘中），昨收是最后一根 K 线的收盘；否则才是倒数第二根
+    var liveNextDay = LIVE.ok && LIVE.ts && B.d[N - 1] && LIVE.ts.slice(0, 10) > B.d[N - 1];
+    var prevA = liveNextDay ? B.c[N - 1] : (N > 1 ? B.c[N - 2] : B.c[i]);
+    var prevH = liveNextDay ? hPriceAt(N - 1) : (N > 1 ? hPriceAt(N - 2) : v.pH);
     var chgA = prevA ? v.pA / prevA - 1 : null;
     var chgH = prevH ? v.pH / prevH - 1 : null;
 
@@ -1882,10 +1884,14 @@
       var pr = el('scrollProg');
       if (pr && max > 0) pr.style.width = Math.min(100, y / max * 100) + '%';
       var want = y > 150;
-      if (want === on) return;
-      on = want;
-      bar.classList.toggle('show', want);
-      document.body.classList.toggle('has-bar', want);
+      if (want !== on) {
+        on = want;
+        bar.classList.toggle('show', want);
+        document.body.classList.toggle('has-bar', want);
+      }
+      // 页签栏吸住时铺满全宽（不再是浮岛）
+      var tb = el('tabBar');
+      if (tb) tb.classList.toggle('stuck', y > 0 && tb.getBoundingClientRect().top <= (want ? 48 : 0) + 0.5);
     }
     window.addEventListener('scroll', onScroll, { passive: true });
     onScroll();
