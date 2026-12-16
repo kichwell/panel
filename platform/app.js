@@ -1266,9 +1266,9 @@
     _dt = setTimeout(function () {
       _dt = null;
       renderHeader();
-      renderDayStats();
-      renderDecision();
-      renderValuation();
+      // 只重绘当前可见的面板：隐藏面板重建 DOM 没有意义，却会拖慢拖动/缩放
+      if (S.tab === 'market') { renderDayStats(); renderValuation(); }
+      if (S.tab === 'decision') renderDecision();
     }, 80);
   }
 
@@ -1876,25 +1876,33 @@
   /* 顶栏与页签栏的磁吸：只切换 class，动画全部走 transform / opacity 合成层，
      大卡片留在文档流里高度不变，所以滚动时下方内容不会被顶动。 */
   (function bindTopbar() {
-    var bar = el('topbar');
+    var bar = el('topbar'), pr = el('scrollProg'), tb = el('tabBar');
     if (!bar) return;
-    var on = false;
-    function onScroll() {
-      var y = window.scrollY, doc = document.documentElement, max = doc.scrollHeight - window.innerHeight;
-      var pr = el('scrollProg');
-      if (pr && max > 0) pr.style.width = Math.min(100, y / max * 100) + '%';
+    var on = false, stuck = false, raf = 0, tbTop = 0;
+    function measure() { if (tb) tbTop = tb.getBoundingClientRect().top + window.scrollY; }
+    function apply() {
+      raf = 0;
+      var y = window.scrollY || 0;
+      if (pr) {
+        var max = document.documentElement.scrollHeight - window.innerHeight;
+        pr.style.width = max > 0 ? Math.min(100, y / max * 100) + '%' : '0%';
+      }
       var want = y > 150;
       if (want !== on) {
         on = want;
         bar.classList.toggle('show', want);
         document.body.classList.toggle('has-bar', want);
       }
-      // 页签栏吸住时铺满全宽（不再是浮岛）
-      var tb = el('tabBar');
-      if (tb) tb.classList.toggle('stuck', y > 0 && tb.getBoundingClientRect().top <= (want ? 48 : 0) + 0.5);
+      if (tb) {
+        var s2 = y > 0 && y + (want ? 48 : 0) >= tbTop - 1;
+        if (s2 !== stuck) { stuck = s2; tb.classList.toggle('stuck', s2); }
+      }
     }
+    function onScroll() { if (!raf) raf = requestAnimationFrame(apply); }
     window.addEventListener('scroll', onScroll, { passive: true });
-    onScroll();
+    window.addEventListener('resize', function () { measure(); onScroll(); });
+    measure();
+    apply();
   })();
 
   function renderHeader() {
@@ -4253,6 +4261,7 @@
       Object.keys(INTRA_MARKETS).forEach(renderIntradayBox);
       if (!document.hidden) loadIntradayBox();
     }
+    if (t === 'decision') renderDecision();
     if (t === 'news') { if (!NEWS_LIVE) loadNewsLive(); renderNews(); }
   }
 
