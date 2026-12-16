@@ -634,6 +634,52 @@
       }
     }
 
+    // 3.2) A/H 权重带与折价换仓（权重带优先于 AH 折价）
+    var band = R.ah_weight_band, swp = R.ah_swap, fee2 = R.execution.fee || {};
+    var wH = v.stock ? v.vH / v.stock : 0, disc = -v.prem;
+    var wHi = band ? band.target + band.band_pp : 1, wLo = band ? band.target - band.band_pp : 0;
+    var overH = !!band && wH > wHi, underH = !!band && wH < wLo;
+    var tier = null;
+    if (swp && swp.tiers) swp.tiers.forEach(function (t) { if (disc >= t.discount) tier = t; });
+    var blocked = !!tier && overH && (!band || band.priority_over_swap !== false);
+    var reverse = !!(swp && v.prem >= (swp.reverse_premium || 0.12));
+    out.ah = { wH: wH, disc: disc, wHi: wHi, wLo: wLo, overH: overH, underH: underH,
+               tier: tier, blocked: blocked, reverse: reverse };
+
+    if (overH && v.h.shares > 0) {
+      var cutVal = (wH - wHi) * v.stock, shCut = sellShares('H', cutVal, v);
+      if (shCut > 0) {
+        out.actions.push({
+          kind: '权重再平衡', pr: 2.5, market: 'H', shares: shCut, value: shCut * v.pH * v.fx,
+          legs: [{ market: 'H', shares: shCut, value: shCut * v.pH * v.fx }],
+          reason: 'H 占股票 ' + pctp(wH) + '，超出上沿 ' + pctp(wHi) + '，需减 H 约 ' + money(cutVal),
+          deadline: '分 ' + R.rebalance.stage_count + ' 批，' + R.rebalance.max_stage_days + ' 个交易日内'
+        });
+      }
+    } else if (tier && !blocked && v.a.shares > 0) {
+      var shA2 = sellShares('A', v.vA * tier.fraction, v);
+      if (shA2 > 0) {
+        var proc2 = shA2 * v.pA * (1 - (fee2.A || 0));
+        var shH2 = floorLot(proc2 / (v.pH * v.fx * (1 + (fee2.H || 0))), R.markets.H.lot);
+        out.actions.push({
+          kind: 'AH 换仓', pr: 3.2, market: 'A→H', shares: shA2, value: shA2 * v.pA,
+          legs: [{ market: 'A', shares: shA2, value: shA2 * v.pA }, { market: 'H', shares: shH2, value: shH2 * v.pH * v.fx }],
+          reason: 'H 折价 ' + pctp(disc) + ' 达到第 ' + (swp.tiers.indexOf(tier) + 1) + ' 档（≥' + pctp(tier.discount) + '），卖 A ' + shA2 + ' 股换 H ' + shH2 + ' 股',
+          deadline: '折价维持则当日执行'
+        });
+      }
+    } else if (reverse && !underH && v.h.shares > 0) {
+      var shHs = sellShares('H', v.vH * (swp.reverse_fraction || 0.3333), v);
+      if (shHs > 0) {
+        out.actions.push({
+          kind: 'AH 换回', pr: 3.2, market: 'H→A', shares: shHs, value: shHs * v.pH * v.fx,
+          legs: [{ market: 'H', shares: shHs, value: shHs * v.pH * v.fx }],
+          reason: 'H 溢价 ' + pctp(v.prem) + ' ≥ ' + pctp(swp.reverse_premium) + '，卖 H 换回 A',
+          deadline: '溢价维持则当日执行'
+        });
+      }
+    }
+
     // 3.5) 40 日时间止损（未创波段新高且跑输创业板指 → 减半波段仓）
     var ts = checkTimeStop(idx);
     out.timeStop = ts;
@@ -753,6 +799,11 @@
     var start = y + '-' + String(q * 3 + 1).padStart(2, '0') + '-01';
     for (var i = idx; i >= 0; i--) if (B.d[i] < start) return i;
     return null;
+  }
+
+  function sellShares(mk, valueCNY, v) {
+    var px = mk === 'A' ? v.pA : v.pH * v.fx;
+    return floorLot(valueCNY / px, S.rules.markets[mk].lot);
   }
 
   function floorLot(x, lot) { return Math.max(0, Math.floor(x / lot) * lot); }
@@ -1352,8 +1403,12 @@
     }).join('');
     var baseY = Y(pre).toFixed(1);
     var area = line + 'L' + points[points.length - 1].x.toFixed(1) + ',' + baseY + 'L' + points[0].x.toFixed(1) + ',' + baseY + 'Z';
-    s.push('<path d="' + area + '" fill="' + col + '" opacity=".08"/>');
-    s.push('<path d="' + line + '" fill="none" stroke="' + col + '" stroke-width="1.6"/>');
+    var gid = 'intraFill' + mk;
+    s.push('<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0" stop-color="' + col + '" stop-opacity=".2"/>' +
+      '<stop offset="1" stop-color="' + col + '" stop-opacity="0"/></linearGradient></defs>');
+    s.push('<path d="' + area + '" fill="url(#' + gid + ')"/>');
+    s.push('<path d="' + line + '" fill="none" stroke="' + col + '" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" style="filter:drop-shadow(0 0 7px ' + col + ')"/>');
     var avg = '', started = false;
     pts.forEach(function (p, k) {
       if (p.avg == null) { started = false; return; }
@@ -1771,9 +1826,15 @@
     var last = pts[pts.length - 1].c;
     var col = last >= pre ? '#ff5a68' : '#2fd07a';
     var py = (hgt - (pre - lo) / span * hgt).toFixed(1);
+    var gid = 'heroFill' + mk;
+    var area = path + 'L' + w + ',' + hgt + 'L0,' + hgt + 'Z';
     return '<svg class="hb-spark" viewBox="0 0 ' + w + ' ' + hgt + '" preserveAspectRatio="none" aria-hidden="true">' +
+      '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0" stop-color="' + col + '" stop-opacity=".38"/>' +
+      '<stop offset="1" stop-color="' + col + '" stop-opacity="0"/></linearGradient></defs>' +
+      '<path d="' + area + '" fill="url(#' + gid + ')"/>' +
       '<line x1="0" y1="' + py + '" x2="' + w + '" y2="' + py + '" stroke="rgba(255,255,255,.28)" stroke-width="1" stroke-dasharray="2 2"/>' +
-      '<path d="' + path + '" fill="none" stroke="' + col + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+      '<path d="' + path + '" fill="none" stroke="' + col + '" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>';
   }
 
   function renderHero() {
@@ -1815,7 +1876,10 @@
     if (!bar) return;
     var on = false;
     function onScroll() {
-      var want = window.scrollY > 150;
+      var y = window.scrollY, doc = document.documentElement, max = doc.scrollHeight - window.innerHeight;
+      var pr = el('scrollProg');
+      if (pr && max > 0) pr.style.width = Math.min(100, y / max * 100) + '%';
+      var want = y > 150;
       if (want === on) return;
       on = want;
       bar.classList.toggle('show', want);
@@ -1854,9 +1918,10 @@
   /* ================= 渲染：决策 ================= */
   function renderDecision() {
     var D = decide(S.idx), v = D.v, f = D.f, p = D.primary, R = S.rules, rg = R.regime || {};
-    var h = [];
+    var h = [], ev = [];
     var acls = p.kind === '止损' ? 'a-stop' : (p.kind === '加仓' ? 'a-buy' : ((p.kind === '观察' || p.kind === '顺势观望') ? 'a-hold' : 'a-sell'));
 
+    var _h = h; h = ev;   // 今日状态进证据区
     h.push('<div class="card"><h2>今日状态 <span class="tag">' +
       ((S.idx === N - 1 && LIVE.ok && LIVE.ts.slice(0, 10) > B.d[N - 1]) ? '基于 ' + B.d[N - 1] + ' 收盘' : B.d[S.idx]) +
       '</span></h2>');
@@ -1889,6 +1954,7 @@
     h.push(kv('ATR / 日波动', fmt(f.atr) + ' / ' + pctp(f.atrPct), 'RSI ' + fmt(f.rsi, 0) + ' ｜ 量比 ' + (D.regime && D.regime.volRatio ? D.regime.volRatio.toFixed(2) + 'x' : '—'), ''));
     h.push(kv('距 60 日高点', pct(d60), '高点 ' + fmt(f.hi60), (d60 || 0) < bdDd ? 'down' : ''));
     h.push('</div></div>');
+    h = _h;
 
     h.push('<div class="card"><h2>今日唯一允许动作</h2>');
     h.push('<div class="action ' + acls + '">');
@@ -1916,6 +1982,50 @@
       h.push('</div></details>');
     }
     h.push('</div>');
+
+    /* ---------- 铁律面板：四条规则各自的状态，冲突直接摆出来 ---------- */
+    (function () {
+      var ah = D.ah || {}, rows = [], L1 = D.ladder[0], L2 = D.ladder[1];
+      rows.push({
+        name: '阶梯止盈',
+        cur: (L1 ? 'L1 ' + money(L1.used) + ' / ' + money(L1.target) : '—') + (L2 ? ' ｜ L2 ' + money(L2.used) + ' / ' + money(L2.target) : ''),
+        rule: L1 ? '整体浮盈 ≥ +' + (L1.gain * 100).toFixed(0) + '% 卖 1/3' : '',
+        state: L1 && L1.remain > 0 && v.gain >= L1.gain ? '触发' : '未触发'
+      });
+      rows.push({
+        name: 'AH 折价换仓',
+        cur: 'H 折价 ' + pctp(ah.disc || 0),
+        rule: (R.ah_swap ? R.ah_swap.tiers.map(function (t) { return '≥' + pctp(t.discount); }).join(' / ') : '') + ' 换 A→H',
+        state: ah.blocked ? '被权重带否决' : (ah.tier ? '触发' : '未触发')
+      });
+      rows.push({
+        name: 'A/H 权重带',
+        cur: 'H 占股票 ' + pctp(ah.wH || 0),
+        rule: '目标 ' + pctp(ah.wLo || 0) + ' ~ ' + pctp(ah.wHi || 0),
+        state: ah.overH ? '超配' : (ah.underH ? '低配' : '正常')
+      });
+      rows.push({
+        name: '目标现金',
+        cur: '现金 ' + pctp(v.wCash),
+        rule: '目标 ' + pctp(R.buckets.cash),
+        state: v.wCash < R.buckets.cash - R.rebalance.band_pct ? '缺口' : (v.wCash >= R.buckets.cash ? '达标' : '接近')
+      });
+      h.push('<div class="card"><h2>铁律面板 <span class="tag">四条 · 触发即需动作</span></h2>' +
+        '<table><thead><tr><th>铁律</th><th>当前</th><th>规则</th><th>状态</th></tr></thead><tbody>');
+      rows.forEach(function (r) {
+        var bad = ['触发', '超配', '缺口', '被权重带否决'].indexOf(r.state) >= 0;
+        var mid = ['接近', '低配'].indexOf(r.state) >= 0;
+        h.push('<tr><td><b>' + esc(r.name) + '</b></td><td>' + esc(r.cur) + '</td><td class="muted">' + esc(r.rule) + '</td>' +
+          '<td><span class="chip ' + (bad ? 'warn' : (mid ? '' : 'ok')) + '">' + esc(r.state) + '</span></td></tr>');
+      });
+      h.push('</tbody></table></div>');
+    })();
+
+    if (D.ah && D.ah.blocked) {
+      h.push('<div class="warnbox" style="margin-bottom:14px"><b>规则冲突</b>：H 折价 ' + pctp(D.ah.disc) +
+        ' 已达换仓阈值，但 H 占股票 ' + pctp(D.ah.wH) + '，超出权重带上沿 ' + pctp(D.ah.wHi) +
+        ' → 按「权重带优先于 AH 折价」<b>本次不换仓</b>。<br>注意：执行上面的 L1 卖出后，H 权重会进一步上升。</div>');
+    }
 
     var playHit = loadPlaybook().filter(function (p) { return playbookHit(p, v.pA); });
     if (playHit.length) {
@@ -1948,14 +2058,58 @@
       h.push('</div>');
     }
 
-    h.push('<div class="split">');
-    // 触发价
-    h.push('<div class="card"><h2>触发价表 <span class="tag">按当前持仓</span></h2><table><thead><tr><th>类型</th><th class="num">A 股</th><th class="num">H 股</th><th class="num">股数</th><th>说明</th></tr></thead><tbody>');
-    D.triggers.forEach(function (t) {
-      h.push('<tr><td>' + esc(t.type) + '</td><td class="num"><b>' + fmt(t.a) + '</b></td><td class="num">' + fmt(t.h) + '</td><td class="num">' + esc(t.legs || '—') + '</td><td class="muted">' + esc(t.note) + '</td></tr>');
-    });
-    h.push('</tbody></table><div class="hint">股数为卖出该市场时的数量；价格随行情实时更新。</div></div>');
+    /* ---------- 反方与代价：执行 vs 不动，在最差档和最好档各差多少 ---------- */
+    (function () {
+      var fb = forwardBuckets(20, 'state+macd');
+      var acts = [
+        { id: 'hold', name: '不动', legal: true, act: { type: 'hold' } },
+        { id: 'exec', name: '执行今日动作', legal: true, act: { type: 'exec' } }
+      ];
+      var sw = staffSweep(D, fb, acts);
+      var h0 = sw[0], h1 = sw[1];
+      h.push('<div class="card"><h2>反方与代价 <span class="tag">' + esc(condLabel('state+macd', S.idx)) + ' · 20 日 · ' + fb.n + ' 个历史样本</span></h2>');
+      h.push('<table><thead><tr><th>选择</th><th class="num">走到「' + esc(h0.worst.b.name) + '」</th>' +
+        '<th class="num">走到「' + esc(h0.best.b.name) + '」</th><th class="num">现金权重</th></tr></thead><tbody>');
+      sw.forEach(function (s) {
+        var isExec = s.a.id === 'exec';
+        h.push('<tr><td>' + (isExec ? '<b>' : '') + esc(s.a.name) + (isExec ? '</b>' : '') + '</td>' +
+          '<td class="num">' + money(s.worst.equity) + '</td><td class="num">' + money(s.best.equity) + '</td>' +
+          '<td class="num">' + pctp(s.wCash) + '</td></tr>');
+      });
+      h.push('</tbody></table>');
+      var gainTail = h1.worst.equity - h0.worst.equity, costUp = h0.best.equity - h1.best.equity;
+      h.push('<div class="note" style="margin-top:10px">执行比不动：最差档多保 <b>' + money(Math.max(0, gainTail)) +
+        '</b>，最好档少赚 <b>' + money(Math.max(0, costUp)) + '</b>。' +
+        (costUp > gainTail ? '上行代价大于尾部保护 —— 这个取舍要你自己拍板。' : '') + '</div>');
+      var trailPx = D.peak ? D.peak * (1 - D.trail) : null;
+      var hardPx = v.pA * (1 + ((1 - D.hard) / (1 + v.gain) - 1));
+      h.push('<div class="list" style="margin-top:10px"><b>这个动作什么时候是错的</b><br>' +
+        (trailPx ? '· 跌破移动止损 ' + fmt(trailPx) + '：硬规则优先，立即执行<br>' : '') +
+        '· 跌破硬止损 ' + fmt(hardPx) + '：无条件执行<br>' +
+        '· 状态从「' + esc(f.state) + '」切换或 MACD 死叉：条件变了，整张分布重算</div>');
+      h.push('</div>');
+    })();
 
+    /* ---------- 触发路线图：取代原「触发价表」，同一批关口加上距离与天数，按远近排序 ---------- */
+    var roadD = staffRoadmap(D), trigBy = {};
+    D.triggers.forEach(function (t) { trigBy[t.type.replace(/\s*\(.*\)$/, '')] = t; });
+    h.push('<div class="card"><h2>触发路线图 <span class="tag">按离现价远近排序 · ATR ' + fmt(roadD.atr) + ' 元/日</span></h2>');
+    h.push('<table><thead><tr><th>关口</th><th class="num">A 股价</th><th class="num">H 股价</th><th class="num">距离 · 约需</th><th>到了做什么</th><th>说明</th><th></th></tr></thead><tbody>');
+    roadD.rows.forEach(function (r) {
+      var t = trigBy[r.kind] || null;
+      var legsTxt = t && t.legs ? t.legs
+        : (r.kind === '再平衡' ? legsShort(planSell(Math.max(0, R.buckets.cash * v.equity - v.cash), v, S.idx)) : '—');
+      h.push('<tr><td>' + esc(r.kind) + (r.passed ? ' <span class="chip warn">已越过</span>' : '') + '</td>' +
+        '<td class="num"><b>' + fmt(r.price) + '</b></td>' +
+        '<td class="num">' + (t ? fmt(t.h) : '—') + '</td>' +
+        '<td class="num ' + (r.dist > 0 ? 'up' : 'down') + '">' + pct(r.dist) + ' · ' + (r.days < 1 ? '不到 1 天' : '约 ' + Math.round(r.days) + ' 天') + '</td>' +
+        '<td>' + esc(legsTxt) + '</td><td class="muted">' + esc(r.note) + '</td>' +
+        '<td class="num"><button class="btn sm ghost" data-playpx="' + r.price.toFixed(2) + '" data-playdir="' + r.dir +
+        '" data-playname="' + esc(r.kind) + '：执行" data-playnote="' + esc(r.note) + '">存为预案</button></td></tr>');
+    });
+    h.push('</tbody></table><div class="hint">「约需」＝距离 ÷ 当前 ATR，是波动率换算，不是预测。股数是走到该关口时规则要求的卖出量。路线图不含时间止损与财报静默期。</div></div>');
+
+    var _h2 = h; h = ev;   // 风险 / 仓位 / 落袋 进证据区
     // 风险
     h.push('<div class="card"><h2>风险预算</h2><div class="list">');
     h.push('单笔最大亏损 <b>' + money(D.maxLoss) + '</b>（权益 ' + pctp(R.risk.max_loss_per_trade_pct, 1) + '）<br>');
@@ -1966,10 +2120,9 @@
       h.push('<tr><td>' + pct(s.s, 0) + '</td><td class="num ' + cls(s.loss) + '">' + money(s.loss) + '</td><td class="num">' + money(s.equity) + '</td><td>' + (s.breach ? '<span class="down">越线</span>' : '<span class="muted">安全</span>') + '</td></tr>');
     });
     h.push('</tbody></table></div>');
-    h.push('</div>');
 
     // 仓位结构
-    h.push('<div class="card"><h2>仓位结构</h2>');
+    h.push('<div class="card"><h2>当前仓位结构</h2>');
     h.push(weightRow('股票敞口', v.wStock, 1 - S.rules.buckets.cash, '#4da3ff'));
     h.push(weightRow('现金', v.wCash, S.rules.buckets.cash, '#2fd07a'));
     h.push('<div class="hint">政策内部划分：底仓 <b>' + pctp(S.rules.buckets.core, 0) + '</b> / 波段 <b>' + pctp(S.rules.buckets.swing, 0) + '</b>，执行完建现金后生效。当前持仓尚未做角色划分，先建 ' + pctp(S.rules.buckets.cash, 0) + ' 现金再谈分仓。</div>');
@@ -1985,7 +2138,16 @@
     }
     h.push('</div>');
 
+    h = _h2;
+    h.push('<details style="margin-bottom:14px"><summary style="cursor:pointer;font-size:13px;color:var(--tx2);padding:6px 0">' +
+      '证据：今日状态 · 风险预算 · 当前仓位结构 · 本季落袋<span class="tag">想反驳上面的动作时展开</span></summary>');
+    h.push(ev.join(''));
+    h.push('</details>');
+
+    h.push(playbookCardHTML(v.pA));
+
     el('pane-decision').innerHTML = h.join('');
+    bindPlaybook(el('pane-decision'), renderDecision);
     var bm = el('btnMarkExec');
     if (bm) bm.onclick = function () {
       var k = bm.getAttribute('data-k');
@@ -2280,7 +2442,7 @@
   /* ================= 渲染：规则 ================= */
   function renderRules() {
     var r = S.rules, h = [];
-    h.push('<div class="card"><h2>仓位结构 <span class="tag">三项之和须为 100%</span></h2>');
+    h.push('<div class="card"><h2>目标仓位结构 <span class="tag">三项之和须为 100%</span></h2>');
     h.push(slider('底仓 core', 'sl_core', r.buckets.core, 0, 0.8, 0.01, pctp(r.buckets.core, 0)));
     h.push(slider('波段 swing', 'sl_swing', r.buckets.swing, 0, 1, 0.01, pctp(r.buckets.swing, 0)));
     h.push('<div class="note">现金 = 100% − 底仓 − 波段 = <b id="sl_cash_lab">' + pctp(r.buckets.cash, 0) + '</b></div>');
@@ -2302,8 +2464,11 @@
       '大盘急涨 + 个股放量时开启顺势缓冲（再平衡转顺势观望，阶梯止盈顺延 +' + ((rg.ladder_bull_boost || 0) * 100).toFixed(0) + '%）</label></div>');
     h.push('</div>');
 
-    h.push('<div class="card"><h2>实时预演 <span class="tag">改动立即生效，仅本地</span></h2><div id="rulePreview"></div>');
+    h.push('<details style="margin-bottom:14px"><summary style="cursor:pointer;font-size:13px;color:var(--tx2);padding:6px 0">' +
+      '改规则时的即时预演<span class="tag">拖动上面的滑杆后展开看效果</span></summary>');
+    h.push('<div class="card" style="margin-top:8px"><h2>实时预演 <span class="tag">改动立即生效，仅本地</span></h2><div id="rulePreview"></div>');
     h.push('<div class="row" style="margin-top:12px"><button class="btn ghost" id="btnResetRules">恢复预注册 v' + R_DEF._meta.version + '</button></div></div>');
+    h.push('</details>');
 
     h.push('<div class="card"><h2>变更日志</h2><div class="list">');
     (r._meta.changelog || []).forEach(function (c) { h.push('· ' + esc(c) + '<br>'); });
@@ -2975,6 +3140,70 @@
   function savePlaybook(list) { try { localStorage.setItem(LS_PLAY, JSON.stringify(list)); } catch (e) { } }
   function playbookHit(p, px) { return p.dir === 'up' ? px >= p.price : px <= p.price; }
 
+  function playbookCardHTML(pxNow) {
+    var play = loadPlaybook(), h = [];
+    h.push('<div class="card"><h2>预案清单 <span class="tag">' + play.length + ' 条 · 存在本机浏览器</span></h2>');
+    if (play.length) {
+      h.push('<table><thead><tr><th>方向</th><th class="num">A 股价格</th><th>动作</th><th>备注</th><th>状态</th><th></th></tr></thead><tbody>');
+      play.forEach(function (p, k) {
+        h.push('<tr><td class="' + (p.dir === 'up' ? 'up' : 'down') + '">' + (p.dir === 'up' ? '涨到' : '跌到') + '</td>' +
+          '<td class="num"><b>' + fmt(p.price) + '</b></td><td>' + esc(p.action || '—') + '</td><td class="muted">' + esc(p.note || '') + '</td>' +
+          '<td>' + (playbookHit(p, pxNow) ? '<span class="chip warn">已到</span>' : '<span class="muted">未到</span>') + '</td>' +
+          '<td class="num"><button class="btn sm ghost" data-del="' + k + '">删除</button></td></tr>');
+      });
+      h.push('</tbody></table>');
+    } else {
+      h.push('<div class="note">还没有预案。在上面的触发路线图里点「存为预案」，或者在下面手动加一条。</div>');
+    }
+    h.push('<div class="grid g4" style="margin-top:12px;align-items:end">');
+    h.push('<div class="field"><label class="f">方向</label><select id="pl_dir"><option value="down">跌到</option><option value="up">涨到</option></select></div>');
+    h.push('<div class="field"><label class="f">A 股价格</label><input id="pl_px" type="number" step="0.01" value="' + fmt(pxNow) + '"></div>');
+    h.push('<div class="field"><label class="f">动作</label><input id="pl_act" type="text" placeholder="例如：卖 A 500 股"></div>');
+    h.push('<div class="field"><label class="f">备注</label><input id="pl_note" type="text" placeholder="为什么这么做"></div>');
+    h.push('</div>');
+    h.push('<div class="row"><button class="btn sm pri" id="pl_add">加入预案</button>' +
+      '<span class="note">预案到了会出现在本页顶部。写预案的那天，就是你不会临时找理由的那天。</span></div>');
+    h.push('</div>');
+    return h.join('');
+  }
+
+  function bindPlaybook(root, rerender) {
+    if (!root) return;
+    root.onclick = function (e) {
+      var sp = e.target.closest('button[data-playpx]');
+      if (sp) {
+        var d2 = el('pl_dir'), p2 = el('pl_px'), a2 = el('pl_act'), n2 = el('pl_note');
+        if (p2) {
+          d2.value = sp.getAttribute('data-playdir') || 'down';
+          p2.value = sp.getAttribute('data-playpx');
+          a2.value = sp.getAttribute('data-playname') || '';
+          n2.value = sp.getAttribute('data-playnote') || '';
+          p2.focus();
+        }
+        return;
+      }
+      var dl = e.target.closest('button[data-del]');
+      if (dl) {
+        var list = loadPlaybook();
+        list.splice(+dl.getAttribute('data-del'), 1);
+        savePlaybook(list); rerender();
+      }
+    };
+    var add = el('pl_add');
+    if (add) add.onclick = function () {
+      var px = parseFloat(el('pl_px').value);
+      if (!(px > 0)) return;
+      var list = loadPlaybook();
+      list.push({
+        dir: el('pl_dir').value, price: px,
+        action: (el('pl_act').value || '').trim(), note: (el('pl_note').value || '').trim(),
+        created: todayStr()
+      });
+      list.sort(function (x, y) { return x.price - y.price; });
+      savePlaybook(list); rerender();
+    };
+  }
+
   /* 当前条件下的历史前瞻收益样本（已排序） */
   function forwardSamples(h, cond) {
     var cur = N - 1, key = condKey(cond, cur), arr = [];
@@ -3081,7 +3310,7 @@
             : { type: 'hold' };
     var D0 = scenarioRun(scn, { type: 'hold' });
     var D1 = act.type === 'hold' ? D0 : scenarioRun(scn, act);
-    var Dreal = decide(i), road = staffRoadmap(Dreal);
+    var Dreal = decide(i);
     var actName = { hold: '不动', exec: '执行今日动作', add: '加仓', a2h: 'A 换 H', h2a: 'H 换 A' }[STAFF.act];
 
     /* ---------- 局面判断 ---------- */
@@ -3120,7 +3349,9 @@
     h.push('<div class="hint">这是历史上同样条件下的频率，不是对接下来走势的预测。样本低于 30 个时只当参考。</div></div>');
 
     /* ---------- 条件说明与横向对比 ---------- */
-    h.push('<div class="card"><h2>这些条件在量什么 · 为什么结果会不同</h2>');
+    h.push('<details style="margin-bottom:14px"><summary style="cursor:pointer;font-size:13px;color:var(--tx2);padding:6px 0">' +
+      '这些条件在量什么 · 为什么结果会不同<span class="tag">一次性说明，默认折叠</span></summary>');
+    h.push('<div class="card" style="margin-top:8px"><h2>条件说明与横向对比</h2>');
     h.push('<table><thead><tr><th>条件</th><th>量的是什么</th><th>怎么算</th></tr></thead><tbody>');
     COND_DEF.forEach(function (c) {
       h.push('<tr' + (STAFF.cond === c[0] ? ' style="background:rgba(77,163,255,.08)"' : '') + '><td><b>' + esc(c[1]) + '</b>' +
@@ -3153,6 +3384,7 @@
     h.push('<div class="hint">同一段行情、同一窗口，五个条件选出的历史样本不同，所以五档频率不同。当前选中的条件会高亮。<br>' +
       '<b>怎么读这张表</b>：如果五个条件的五档形状差不多（两端厚、中间薄），说明这是这段行情的普遍特征，不是某个指标的预测力；' +
       '「整体中位」的差别主要来自各自选中的历史区间不同，不能读成「某个指标更看涨」。样本数差别大的条件，分布差别也更可能只是巧合。</div></div>');
+    h.push('</details>');
 
     /* ---------- 最可能的走势 ---------- */
     h.push('<div class="card"><h2>最可能的走势 <span class="tag">按历史频率排序 · 前三条</span></h2>');
@@ -3199,14 +3431,13 @@
     var trailPx = Dreal.peak ? Dreal.peak * (1 - Dreal.trail) : null;
     var hardPx = Dreal.v.pA * (1 + ((1 - Dreal.hard) / (1 + Dreal.v.gain) - 1));
     h.push('<div class="card"><h2>这个建议什么时候是错的</h2><div class="list">');
-    if (trailPx) h.push('· 跌破移动止损 <b>' + fmt(trailPx) + '</b>：硬规则优先，参谋部建议立即作废 ' +
-      '<button class="btn sm ghost" data-playpx="' + trailPx.toFixed(2) + '" data-playdir="down" data-playname="移动止损">存为预案</button><br>');
-    h.push('· 跌破硬止损 <b>' + fmt(hardPx) + '</b>：同上，无条件执行 ' +
-      '<button class="btn sm ghost" data-playpx="' + hardPx.toFixed(2) + '" data-playdir="down" data-playname="硬止损">存为预案</button><br>');
+    if (trailPx) h.push('· 跌破移动止损 <b>' + fmt(trailPx) + '</b>：硬规则优先，参谋部建议立即作废<br>');
+    h.push('· 跌破硬止损 <b>' + fmt(hardPx) + '</b>：同上，无条件执行<br>');
     h.push('· 状态从「' + esc(Dreal.f.state) + '」切换，或 MACD 死叉：条件变了，整张分布作废重算<br>');
     h.push('· 样本数跌到 30 以下（当前 ' + fb.n + '）：只当参考，不要据此行动<br>');
     h.push('· 你加仓或换仓：周期起点会推到今天，档位进度清零<br>');
-    h.push('</div><div class="hint">参谋部只在规则允许的范围内排序，不能推翻决策页的硬约束。决策页是「规则逼你做的」，这里是「规则之内哪个更优」。</div></div>');
+    h.push('</div><div class="hint">参谋部只在规则允许的范围内排序，不能推翻决策页的硬约束。决策页是「规则逼你做的」，这里是「规则之内哪个更优」。' +
+      '想把这些价位存成预案，去决策页的触发路线图。</div></div>');
 
     /* ---------- 自行推演（沙盘，默认折叠） ---------- */
     h.push('<details style="margin-bottom:14px"><summary style="cursor:pointer;font-size:13px;color:var(--tx2);padding:6px 0">自行推演（沙盘）<span class="tag">想自己拖假设时展开</span></summary>');
@@ -3265,48 +3496,12 @@
     h.push('<div class="hint">沙盘只回答「如果这样做会怎样」，不回答「该不该这样做」。所有数字由规则引擎确定性算出，换一台设备重算结果完全一致。卖出后的成本按券商摊薄口径会变，沙盘未模拟这一项。</div></div>');
     h.push('</details>');
 
-    /* ---------- ② 触发路线图 ---------- */
-    h.push('<div class="card"><h2>触发路线图 <span class="tag">按离现价远近排序 · ATR ' + fmt(road.atr) + ' 元/日</span></h2>');
-    h.push('<table><thead><tr><th>关口</th><th class="num">A 股价格</th><th class="num">距离</th><th class="num">约需</th><th>到了做什么</th><th></th></tr></thead><tbody>');
-    road.rows.forEach(function (r, k) {
-      h.push('<tr><td>' + esc(r.kind) + (r.passed ? ' <span class="chip warn">已越过</span>' : '') + '</td>' +
-        '<td class="num"><b>' + fmt(r.price) + '</b></td>' +
-        '<td class="num ' + (r.dist > 0 ? 'up' : 'down') + '">' + pct(r.dist) + '</td>' +
-        '<td class="num">' + (r.days < 1 ? '不到 1 天' : '约 ' + Math.round(r.days) + ' 天') + '</td>' +
-        '<td class="muted">' + esc(r.note) + '</td>' +
-        '<td class="num"><button class="btn sm ghost" data-play="' + k + '">存为预案</button></td></tr>');
-    });
-    h.push('</tbody></table>');
-    h.push('<div class="hint">「约需」＝价格距离 ÷ 当前 ATR，是波动率换算，不是预测：它只说明按最近的日波动幅度大约几天能走到，不代表一定会走到。路线图不含时间止损与财报静默期，这两项见沙盘推演。</div></div>');
+    /* ---------- 触发路线图与预案清单已合并到决策页 ---------- */
 
-    /* ---------- ④ 预案清单 ---------- */
-    var play = loadPlaybook(), pxNow = Dreal.v.pA;
-    h.push('<div class="card"><h2>预案清单 <span class="tag">' + play.length + ' 条 · 存在本机浏览器</span></h2>');
-    if (play.length) {
-      h.push('<table><thead><tr><th>方向</th><th class="num">A 股价格</th><th>动作</th><th>备注</th><th>状态</th><th></th></tr></thead><tbody>');
-      play.forEach(function (p, k) {
-        var hit = playbookHit(p, pxNow);
-        h.push('<tr><td class="' + (p.dir === 'up' ? 'up' : 'down') + '">' + (p.dir === 'up' ? '涨到' : '跌到') + '</td>' +
-          '<td class="num"><b>' + fmt(p.price) + '</b></td><td>' + esc(p.action || '—') + '</td><td class="muted">' + esc(p.note || '') + '</td>' +
-          '<td>' + (hit ? '<span class="chip warn">已到</span>' : '<span class="muted">未到</span>') + '</td>' +
-          '<td class="num"><button class="btn sm ghost" data-del="' + k + '">删除</button></td></tr>');
-      });
-      h.push('</tbody></table>');
-    } else {
-      h.push('<div class="note">还没有预案。在上面的触发路线图里点「存为预案」，或者在下面手动加一条。</div>');
-    }
-    h.push('<div class="grid g4" style="margin-top:12px;align-items:end">');
-    h.push('<div class="field"><label class="f">方向</label><select id="pl_dir"><option value="down">跌到</option><option value="up">涨到</option></select></div>');
-    h.push('<div class="field"><label class="f">A 股价格</label><input id="pl_px" type="number" step="0.01" value="' + fmt(Dreal.v.pA) + '"></div>');
-    h.push('<div class="field"><label class="f">动作</label><input id="pl_act" type="text" placeholder="例如：卖 A 500 股"></div>');
-    h.push('<div class="field"><label class="f">备注</label><input id="pl_note" type="text" placeholder="为什么这么做"></div>');
-    h.push('</div>');
-    h.push('<div class="row"><button class="btn sm pri" id="pl_add">加入预案</button>' +
-      '<span class="note">预案到了会出现在决策页顶部。写预案的那天，就是你不会临时找理由的那天。</span></div>');
-    h.push('</div>');
+    /* 预案清单已移到决策页（执行层跟动作放一起） */
 
     pane.innerHTML = h.join('');
-    bindStaff(road, play);
+    bindStaff();
   }
 
   function staffSlider(label, id, val, min, max, step, disp) {
@@ -3315,7 +3510,7 @@
       '<span class="muted" id="' + id + '_v">' + disp + '</span></div>';
   }
 
-  function bindStaff(road, play) {
+  function bindStaff() {
     function onRange(id, key, disp) {
       var e = el(id); if (!e) return;
       e.oninput = function () {
@@ -3350,53 +3545,14 @@
       STAFF.hz = +b.getAttribute('data-h'); renderStaff();
     };
 
-    var pane = el('pane-staff');
-    if (pane) pane.onclick = function (e) {
-      var sv = e.target.closest('button[data-play]');
-      if (sv) {
-        var r = road.rows[+sv.getAttribute('data-play')];
-        var d = el('pl_dir'), p = el('pl_px'), a = el('pl_act'), n = el('pl_note');
-        if (d && r) { d.value = r.dir; p.value = r.price.toFixed(2); a.value = r.kind; n.value = r.note; }
-        if (p) p.focus();
-        return;
-      }
-      var sp = e.target.closest('button[data-playpx]');
-      if (sp) {
-        var d2 = el('pl_dir'), p2 = el('pl_px'), a2 = el('pl_act'), n2 = el('pl_note');
-        if (p2) {
-          d2.value = sp.getAttribute('data-playdir') || 'down';
-          p2.value = sp.getAttribute('data-playpx');
-          a2.value = (sp.getAttribute('data-playname') || '') + '：无条件执行';
-          n2.value = '参谋部证伪条件';
-          p2.focus();
-        }
-        return;
-      }
-      var dl = e.target.closest('button[data-del]');
-      if (dl) {
-        var list = loadPlaybook();
-        list.splice(+dl.getAttribute('data-del'), 1);
-        savePlaybook(list); renderStaff();
-      }
-    };
-    var add = el('pl_add');
-    if (add) add.onclick = function () {
-      var px = parseFloat(el('pl_px').value);
-      if (!(px > 0)) return;
-      var list = loadPlaybook();
-      list.push({
-        dir: el('pl_dir').value, price: px,
-        action: (el('pl_act').value || '').trim(), note: (el('pl_note').value || '').trim(),
-        created: todayStr()
-      });
-      list.sort(function (x, y) { return x.price - y.price; });
-      savePlaybook(list); renderStaff();
-    };
   }
 
   function renderResearch() {
     var sf = RES.stateForward, es = RES.episodeSummary, rp = RES.replay, h = [];
+    h.push('<details style="margin-bottom:14px"><summary style="cursor:pointer;font-size:13px;color:var(--tx2);padding:6px 0">' +
+      '走势推演（扇形图）<span class="tag">与参谋部局面判断同源，默认折叠</span></summary>');
     h.push(projectionCard());
+    h.push('</details>');
     h.push('<div class="card"><h2>状态 → 未来 20 日收益</h2>');
     var gLo = 0, gHi = 0;
     sf.forEach(function (r) { gLo = Math.min(gLo, r.p25); gHi = Math.max(gHi, r.p75); });
@@ -3502,9 +3658,9 @@
     });
     if (!items.length) h.push('<div class="note">暂无数据。</div>');
     h.push('</div></div>');
-    h.push('<div class="card"><h2>以原文为准</h2><div class="note">本页是聚合镜像，可能有延迟或遗漏。'
-      + '公告请查 <a href="https://www.cninfo.com.cn/new/disclosure/stock?stockCode=300866" target="_blank" rel="noopener noreferrer" style="color:#7fbcff">巨潮资讯 300866</a>'
-      + ' ；港股公告请查 <a href="https://www.hkexnews.hk/" target="_blank" rel="noopener noreferrer" style="color:#7fbcff">HKEXnews</a>。</div></div>');
+    h.push('<div class="note" style="margin:8px 2px 0">本页是聚合镜像，可能有延迟或遗漏。公告请查 ' +
+      '<a href="https://www.cninfo.com.cn/new/disclosure/stock?stockCode=300866" target="_blank" rel="noopener noreferrer" style="color:#7fbcff">巨潮资讯 300866</a>' +
+      ' ；港股公告请查 <a href="https://www.hkexnews.hk/" target="_blank" rel="noopener noreferrer" style="color:#7fbcff">HKEXnews</a>。</div>');
     el('pane-news').innerHTML = h.join('');
   }
 
@@ -4041,12 +4197,20 @@
     switchTab(S.tab);
   }
 
+  function moveTabInd() {
+    var ind = el('tabInd'), ab = document.querySelector('#tabs button.active');
+    if (!ind || !ab) return;
+    ind.style.left = ab.offsetLeft + 'px';
+    ind.style.width = ab.offsetWidth + 'px';
+  }
+
   function switchTab(t) {
     S.tab = t;
     try { history.replaceState(null, '', '#' + t); } catch (e) { }
     Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function (b) {
       b.classList.toggle('active', b.getAttribute('data-tab') === t);
     });
+    moveTabInd();
     Array.prototype.forEach.call(document.querySelectorAll('.pane'), function (p) {
       p.classList.toggle('active', p.id === 'pane-' + t);
     });
@@ -4089,6 +4253,7 @@
     switchTab(b.getAttribute('data-tab'));
   };
   window.addEventListener('resize', function () {
+    moveTabInd();
     if (S.tab === 'research' && el('projChart')) { renderResearch(); return; }
     if (S.tab === 'review' && el('reviewChart')) { renderReview(); return; }
     if (S.tab === 'market') {
@@ -4169,9 +4334,12 @@
     ok('2026-05-18 顶部触发止盈', d1.primary.kind === '阶梯止盈', d1.primary.kind + ' gain=' + pct(d1.v.gain));
 
     var i1127 = B.d.indexOf('2026-11-27');
+    var hShareSave0 = getLot('H').shares;
+    getLot('H').shares = 0;   // 隔离现金再平衡：本条只验证现金目标，不让权重带规则介入
     var d2 = decide(i1127 >= 0 ? i1127 : N - 1);
     ok('2026-11-27 触发再平衡', d2.primary.kind === '再平衡', d2.primary.kind + ' ' + legsText(d2.primary.legs));
     ok('卖出不超过持仓', legsValue(d2.primary.legs) <= d2.v.stock + 1, legsValue(d2.primary.legs).toFixed(0));
+    getLot('H').shares = hShareSave0;
 
     ok('港股行情已接入', H.d.length > 100 && Math.abs(H.c[H.c.length - 1] - effH(N - 1)) < 0.01,
       H.d.length + ' 根 ｜ 最新 ' + fmt(H.c[H.c.length - 1]) + ' HKD');
@@ -4183,11 +4351,13 @@
     S.pos.lots = lotsSave;
 
     var cash0 = S.rules.buckets.cash, sw0 = S.rules.buckets.swing, core0 = S.rules.buckets.core;
+    getLot('H').shares = 0;   // 同上：只比较现金目标带来的卖出量
     S.rules.buckets.cash = 0.40; S.rules.buckets.swing = 0.45; S.rules.buckets.core = 0.15;
     var d4 = decide(N - 1);
     ok('目标现金 40% 时卖得更多', legsValue(d4.primary.legs) > legsValue(d2.primary.legs),
       legsValue(d2.primary.legs).toFixed(0) + ' -> ' + legsValue(d4.primary.legs).toFixed(0));
     S.rules.buckets.cash = cash0; S.rules.buckets.swing = sw0; S.rules.buckets.core = core0;
+    getLot('H').shares = hShareSave0;
 
     var cashSave = S.pos.cash;
     S.pos.cash = 200000;
@@ -4199,7 +4369,9 @@
     getLot('A').shares = 100;
     var iReb = i1127 >= 0 ? i1127 : N - 1;
     var d6 = decide(iReb);
-    ok('A 股不足时自动切到 H', d6.primary.legs.some(function (l) { return l.market === 'H'; }), legsText(d6.primary.legs));
+    var rb6 = d6.actions.filter(function (a) { return a.kind === '再平衡'; })[0];
+    ok('A 股不足时自动切到 H', !!rb6 && rb6.legs.some(function (l) { return l.market === 'H'; }),
+      rb6 ? legsText(rb6.legs) : '无再平衡动作');
     getLot('A').shares = lotASave;
 
     ok('财报数据已内嵌', (DATA.fin || []).length > 30, (DATA.fin || []).length + ' 期');
@@ -4291,6 +4463,8 @@
       var idxSave = IDX.slice(), volSave = B.v[iTest], liveSave = LIVE.ok;
       // 把成本固定在「浮盈 6%」的位置，避免阶梯止盈/止损抢在缓冲滤网前面触发，让断言与行情无关
       var lotAt = getLot('A'), costSave = lotAt.cost, cashSaveR = S.pos.cash, shSaveR = lotAt.shares;
+      var swpSave = S.rules.ah_swap, bandSave = S.rules.ah_weight_band;
+      S.rules.ah_swap = null; S.rules.ah_weight_band = null;   // 隔离：这条只验证顺势缓冲滤网对现金再平衡的作用
       var ladSave = S.rules.swing.ladder;
       S.rules.swing.ladder = [];   // 本条只验证缓冲滤网，排除阶梯止盈抢夺优先级
       lotAt.shares = 3000; lotAt.cost = B.c[iTest] / 1.06; S.pos.cash = 0;
@@ -4308,7 +4482,7 @@
       S.rules.buckets.cash = 0.35; S.rules.buckets.swing = 0.35;
       var dBigGap = decide(iTest);
       S.rules.buckets.cash = cash0; S.rules.buckets.swing = sw0;
-      IDX = idxSave; B.v[iTest] = volSave; LIVE.ok = liveSave; lotAt.cost = costSave; S.pos.cash = cashSaveR; lotAt.shares = shSaveR; S.rules.swing.ladder = ladSave; B.c[iTest] = closeSave;
+      IDX = idxSave; B.v[iTest] = volSave; LIVE.ok = liveSave; lotAt.cost = costSave; S.pos.cash = cashSaveR; lotAt.shares = shSaveR; S.rules.swing.ladder = ladSave; B.c[iTest] = closeSave; S.rules.ah_swap = swpSave; S.rules.ah_weight_band = bandSave;
       return dBull.primary.kind === '顺势观望' && dBigGap.primary.kind === '再平衡';
     })(), '');
 
@@ -4529,6 +4703,42 @@
     ok('参谋部页面可渲染', (function () {
       try { renderStaff(); return !!el('pane-staff').innerHTML && !!el('sf_a') && !!el('sf_act'); }
       catch (e) { return false; }
+    })(), '');
+
+    ok('AH 权重带超配时否决折价换仓并给出减 H 动作（构造输入）', (function () {
+      try {
+        var aSave = getLot('A').shares, hSave = getLot('H').shares, cSave = S.pos.cash;
+        getLot('A').shares = 3000; getLot('H').shares = 8000; S.pos.cash = 0;
+        var D = decide(N - 1);
+        var blocked = D.ah.overH === true && D.ah.tier != null && D.ah.blocked === true &&
+          !D.actions.some(function (a) { return a.kind === 'AH 换仓'; });
+        var cut = D.actions.some(function (a) {
+          return a.kind === '权重再平衡' && a.legs.length > 0 && a.legs.every(function (l) { return l.market === 'H'; });
+        });
+        getLot('A').shares = aSave; getLot('H').shares = hSave; S.pos.cash = cSave;
+        return blocked && cut;
+      } catch (e) { return false; }
+    })(), '');
+
+    ok('AH 权重未超配且折价达标时触发换仓（构造输入）', (function () {
+      try {
+        var aSave = getLot('A').shares, hSave = getLot('H').shares, cSave = S.pos.cash;
+        getLot('A').shares = 6000; getLot('H').shares = 3000; S.pos.cash = 0;
+        var D = decide(N - 1);
+        var swap = D.ah.tier != null && D.ah.blocked === false &&
+          D.actions.some(function (a) { return a.kind === 'AH 换仓'; });
+        getLot('A').shares = aSave; getLot('H').shares = hSave; S.pos.cash = cSave;
+        return swap;
+      } catch (e) { return false; }
+    })(), '');
+
+    ok('决策页三屏结构：铁律面板与冲突告警可渲染', (function () {
+      try {
+        renderDecision();
+        var html = el('pane-decision').innerHTML;
+        return html.indexOf('铁律面板') > 0 && html.indexOf('反方与代价') > 0 &&
+          html.indexOf('AH 折价换仓') > 0 && html.indexOf('A/H 权重带') > 0;
+      } catch (e) { return false; }
     })(), '');
 
     ok('财报图表年度/单季可渲染且坐标不越界', (function () {
