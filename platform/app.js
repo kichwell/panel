@@ -2471,7 +2471,7 @@
     if (!pane) return;
     var b = DATA.blue;
     if (!b) {
-      pane.innerHTML = '<div class="card"><h2>蓝军</h2><div class="note">蓝军还没启动。它会在下一个交易时段自动开始盯盘。</div></div>';
+      pane.innerHTML = '<div class="card"><h2>蓝军</h2><div class="note">正在读取蓝军状态…</div></div>';
       return;
     }
     var pA = effA(N - 1), pH = effH(N - 1), fx = b.fx || effFx();
@@ -4803,6 +4803,7 @@
   if (h0 && document.getElementById('pane-' + h0)) S.tab = h0;
   S.parity = checkParity();
   renderAll();
+  if (S.tab === 'blue') loadBlue();
   tickClock();
   setInterval(tickClock, 1000);
   loadFreshness();
