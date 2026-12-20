@@ -171,6 +171,10 @@ def news_sentiment() -> int:
     return net
 
 
+def quote_today(q: Dict, now: dt.datetime) -> bool:
+    return str(q.get("a_ts", ""))[:8] == now.strftime("%Y%m%d")
+
+
 def trading(now: dt.datetime) -> bool:
     if now.weekday() >= 5:
         return False
@@ -204,7 +208,8 @@ def run():
         ser.append({"date": today, "eq": round(eq, 2)})
 
     acted = None
-    if trading(now) and st.get("last_trade_day") != today:
+    real_trading = trading(now) and quote_today(q, now)
+    if real_trading and st.get("last_trade_day") != today:
         act, mood, feel = decide(st, q, i, month_ret, news_sentiment())
         if act:
             px = pa if act["mk"] == "A" else ph
@@ -242,7 +247,7 @@ def run():
             "ts": acted["ts"], "text": "【%s】%s ｜ %s ｜ 心情：%s" % (mood, acted["why"], acted["feel"], acted["mood"])})
 
     # 每天至少留一条手记（有动作就记动作，没动作就记盘面）
-    if trading(now) and st.get("last_note_day") != today:
+    if real_trading and st.get("last_note_day") != today:
         st["last_note_day"] = today
         if acted and acted.get("side"):
             note_txt = "我出手了：%s %s %s %d 股 @ %.2f。%s" % (
@@ -255,7 +260,7 @@ def run():
 
     # 收盘后写日记（每天一次）
     hm = now.hour * 60 + now.minute
-    if now.weekday() < 5 and hm >= 15 * 60 and st.get("last_journal_day") != today:
+    if now.weekday() < 5 and hm >= 15 * 60 and quote_today(q, now) and st.get("last_journal_day") != today:
         acts = [x for x in st.get("trades", []) if x.get("date") == today]
         act_txt = "；".join("%s%s%d股@%.2f" % (a["side"], "A" if a["mk"] == "A" else "H", a["sh"], a["px"]) for a in acts) or "没有动"
         chg = (pa / (q["a_prev"] or pa) - 1) if q.get("a_prev") else 0
