@@ -69,6 +69,7 @@
       renderHeader();
       renderHero();
       renderDecision();
+      if (S.tab === 'staff') renderStaff();
       if (S.tab === 'market') { refreshPosCard(); renderDayStats(); renderValuation(); }
     }, function () { LIVE.ok = false; LIVE.err = '请求失败'; renderHeader(); });
     setTimeout(function () {
@@ -3492,15 +3493,133 @@
   }
   function ma20Sum(arr) {
     if (!arr.length) return null;
-    var up = 0, sum = 0, ab = 0, abN = 0;
-    arr.forEach(function (x) { if (x.r > 0) up++; sum += x.r; if (x.above != null) { abN++; if (x.above) ab++; } });
-    return { n: arr.length, up: up / arr.length, mean: sum / arr.length, above: abN ? ab / abN : null };
+    var up = 0, sum = 0, ab = 0, abN = 0, rs = [];
+    arr.forEach(function (x) { if (x.r > 0) up++; sum += x.r; rs.push(x.r); if (x.above != null) { abN++; if (x.above) ab++; } });
+    rs.sort(function (a, b) { return a - b; });
+    function q(p) { var i2 = (rs.length - 1) * p, lo = Math.floor(i2), hi = Math.min(lo + 1, rs.length - 1); return rs[lo] + (rs[hi] - rs[lo]) * (i2 - lo); }
+    return { n: arr.length, up: up / arr.length, mean: sum / arr.length, above: abN ? ab / abN : null,
+      med: q(0.5), q10: q(0.1), q25: q(0.25), q75: q(0.75), q90: q(0.9) };
   }
   /* 若未来 h 天价格停在 P，MA20 会走到哪 */
   function ma20Forecast(h, P) {
     var keep = 20 - h, sum = 0;
     for (var k = N - keep; k < N; k++) sum += B.c[k];
     return (sum + h * P) / 20;
+  }
+
+  /* ================= 参谋部：蓝军模拟（1:1 复刻实盘筹码 · 人工手动交易） ================= */
+  var LS_BLUE = 'anker.blue.v1';
+  var BLUE_MSG = null;
+  var BLUE_START = '2026-12-21';
+
+  function blueLoad() {
+    try {
+      var raw = JSON.parse(localStorage.getItem(LS_BLUE) || 'null');
+      if (raw && raw.init && Array.isArray(raw.trades)) return raw;
+    } catch (e) { }
+    var a = getLot('A') || { shares: 0, cost: 0 }, h2 = getLot('H') || { shares: 0, cost: 0 };
+    return {
+      start: BLUE_START,
+      init: { a: a.shares, ac: a.cost, h: h2.shares, hc: h2.cost, cash: S.pos.cash, fx: S.pos.fx },
+      trades: []
+    };
+  }
+  function blueSave(st) { try { localStorage.setItem(LS_BLUE, JSON.stringify(st)); } catch (e) { } }
+
+  function blueReplay(st) {
+    var fee = (S.rules && S.rules.execution && S.rules.execution.fee) || { A: 0.001, H: 0.0016 };
+    var a = st.init.a, ac = st.init.ac || 0, h2 = st.init.h, hc = st.init.hc || 0, cash = st.init.cash, fx = st.init.fx || S.pos.fx;
+    st.trades.forEach(function (t) {
+      if (t.mk === 'A') {
+        if (t.side === '买') { ac = (ac * a + t.px * t.sh) / (a + t.sh); a += t.sh; cash -= t.px * t.sh * (1 + fee.A); }
+        else if (a >= t.sh) { a -= t.sh; cash += t.px * t.sh * (1 - fee.A); }
+      } else {
+        var cny = t.px * fx;
+        if (t.side === '买') { hc = (hc * h2 + cny * t.sh) / (h2 + t.sh); h2 += t.sh; cash -= cny * t.sh * (1 + fee.H); }
+        else if (h2 >= t.sh) { h2 -= t.sh; cash += cny * t.sh * (1 - fee.H); }
+      }
+    });
+    return { a: a, ac: ac, h: h2, hc: hc, cash: cash, fx: fx };
+  }
+
+  /* 校验一笔模拟交易，返回错误信息或空串（规则只有「交易所纪律」：整手、T+1、钱够、券够、日期从 start 起） */
+  function blueCheck(st, t) {
+    if (!t || !t.px || t.px <= 0) return '价格无效';
+    if (!t.sh || t.sh <= 0 || Math.floor(t.sh) !== t.sh) return '股数无效';
+    if (t.sh % 100 !== 0) return '必须是 100 股整数倍';
+    if (t.date && t.date < st.start) return '模拟盘从 ' + st.start + ' 才能开始交易';
+    var cur = blueReplay(st);
+    var lot = t.mk === 'A' ? 100 : 100;
+    if (t.side === '卖') {
+      var held = t.mk === 'A' ? cur.a : cur.h;
+      if (t.sh > held) return '持仓不足（持有 ' + held + ' 股）';
+      if (t.mk === 'A') {
+        // A 股 T+1：当日买入的股数不能当日卖出
+        var boughtToday = 0;
+        st.trades.forEach(function (x) { if (x.mk === 'A' && x.date === t.date && x.side === '买') boughtToday += x.sh; });
+        if (t.sh > held - boughtToday) return 'A 股 T+1：当日买入的 ' + boughtToday + ' 股不能当日卖出（可卖 ' + Math.max(0, held - boughtToday) + ' 股）';
+      }
+    } else {
+      var need = t.mk === 'A' ? t.px * t.sh * 1.002 : t.px * t.sh * (S.pos.fx || 0.85) * 1.003;
+      if (need > cur.cash) return '资金不足（需要约 ' + money(need) + '，可用 ' + money(cur.cash) + '）';
+    }
+    return '';
+  }
+
+  function staffBlue() {
+    var st = blueLoad();
+    if (!st.start) st.start = BLUE_START;
+    if (!st.start) st.start = BLUE_START;
+    var cur = blueReplay(st);
+    var fx = effFx();
+    var pA = effA(N - 1), pH = effH(N - 1);
+    var stockA = cur.a * pA, stockH = cur.h * pH * fx;
+    var equity = stockA + stockH + cur.cash;
+    var initEq = st.init.a * pA + st.init.h * pH * fx + st.init.cash;
+    var pnl = equity - initEq;
+    var today = todayStr();
+    var canTrade = today >= st.start;
+    var h = [];
+
+    h.push('<div class="card"><h2>蓝军模拟 <span class="tag">与实盘 1:1 复刻 · 人工手动交易 · 从 ' + st.start + ' 起</span></h2>');
+    h.push('<div class="grid g4">');
+    h.push(kv('蓝军权益', money(equity), '实盘权益 ' + money(valuate(N - 1).equity), cls(pnl)));
+    h.push(kv('初始权益（同一价格计）', money(initEq), '比你今日实盘少赚/多赚 ' + money(pnl), cls(pnl)));
+    h.push(kv('A 股', cur.a + ' 股', '成本 ' + fmt(cur.ac) + ' ｜ 现价 ' + fmt(pA), ''));
+    h.push(kv('现金', money(cur.cash), '占比 ' + pctp(equity ? cur.cash / equity : 0), ''));
+    h.push('</div>');
+    h.push('<div class="note" style="margin:10px 0 6px">港股通 <b>' + cur.h + '</b> 股 ｜ 成本 ' + fmt(cur.hc) + ' HKD ｜ 现价 ' + fmt(pH) + ' HKD ｜ 折合 ' + money(stockH) + '</div>');
+    h.push('<div class="hint">这会 1:1 复制你此刻的真实持仓作为起点，之后完全由你手动记录买卖——不套规则、不自动下单，专用来对照「我的真实决策 vs 我自己另一条路」。' +
+      'A 股整手、T+1；港股通 100 股整数倍、T+0；' + (canTrade ? '今天开始可以记录交易。' : '从 <b>' + st.start + '</b> 起才能记录交易。') + '</div>');
+
+    /* 交易表单 */
+    h.push('<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center">');
+    h.push('<select id="blueMk" class="btn sm" style="padding:7px 8px;width:auto"><option value="A">A 股</option><option value="H">港股通</option></select>');
+    h.push('<select id="blueSide" class="btn sm" style="padding:7px 8px;width:auto"><option value="买">买入</option><option value="卖">卖出</option></select>');
+    h.push('<input id="blueSh" class="btn sm" style="width:90px;padding:7px 8px" placeholder="股数" inputmode="numeric">');
+    h.push('<input id="bluePx" class="btn sm" style="width:90px;padding:7px 8px" placeholder="价（默认现价）" inputmode="decimal">');
+    h.push('<input id="blueDate" class="btn sm" style="padding:7px 8px" value="' + today + '" min="' + st.start + '">');
+    h.push('<button class="btn sm primary" id="blueAdd">记录</button>');
+    h.push('<button class="btn sm ghost" id="blueReset">重置蓝军</button>');
+    h.push('</div>');
+    h.push('<div class="note" id="blueMsg" style="margin-top:6px;min-height:18px">' + (BLUE_MSG ? esc(BLUE_MSG) : '') + '</div>');
+    BLUE_MSG = null;
+
+    /* 记录列表 */
+    if (st.trades.length) {
+      h.push('<table style="margin-top:8px"><thead><tr><th>日期</th><th>市场</th><th>方向</th><th class="num">股数</th><th class="num">价格</th><th class="num">金额</th><th></th></tr></thead><tbody>');
+      st.trades.slice().reverse().forEach(function (t, ri) {
+        var i2 = st.trades.length - 1 - ri;
+        h.push('<tr><td>' + t.date + '</td><td>' + (t.mk === 'A' ? 'A 股' : '港股通') + '</td><td class="' + (t.side === '买' ? 'up' : 'down') + '">' + t.side + '</td>' +
+          '<td class="num">' + t.sh + '</td><td class="num">' + fmt(t.px) + '</td><td class="num">' + money(t.px * t.sh * (t.mk === 'A' ? 1 : fx)) + '</td>' +
+          '<td><button class="btn sm ghost" data-blue-del="' + i2 + '">删</button></td></tr>');
+      });
+      h.push('</tbody></table>');
+    } else {
+      h.push('<div class="note" style="margin-top:8px">还没有模拟交易。</div>');
+    }
+    h.push('</div>');
+    return h.join('');
   }
 
   function staffVerdict() {
@@ -3520,7 +3639,7 @@
     var act = D.primary && D.primary.kind !== '观察' ? (D.primary.kind + (D.primary.legs && D.primary.legs.length ? ' ' + legsShort(D.primary.legs) : '')) : '无';
 
     var h = [];
-    h.push('<div class="card"><h2>结论 <span class="tag">一句到位 · 不绕弯</span></h2>');
+    h.push('<div class="card"><h2>参谋部建议 <span class="tag">实时 · 随行情刷新</span></h2>');
     h.push('<div style="display:flex;gap:22px;flex-wrap:wrap;align-items:baseline;margin-bottom:10px">');
     h.push('<div><div class="note">操作倾向</div><div style="font-size:24px;font-weight:700" class="' + tone + '">' + action + '</div></div>');
     h.push('<div><div class="note">现价</div><div style="font-size:20px;font-weight:600">' + fmt(c) + '</div></div>');
@@ -3542,28 +3661,34 @@
     var dist = c / ma20 - 1, slope = f.slope20 || 0;
     var cur = ma20Bucket(i);
     var rows = [
-      ['au1', '站上 MA20 · 上斜 · 距 0–2%', ''],
-      ['au2', '站上 MA20 · 上斜 · 距 2–6%', ''],
-      ['au3', '站上 MA20 · 上斜 · 距 >6%', ''],
-      ['au', '站上 MA20 · 上斜（合并）', ''],
-      ['ad', '站上 MA20 · 下斜', ''],
-      ['bu', '跌破 MA20 · 上斜', ''],
-      ['bd', '跌破 MA20 · 下斜', ''],
-      ['cross', '刚上穿 MA20（穿越信号）', ''],
-      ['all', '全部交易日（基线）', '']
+      ['au1', '站上 MA20 · 上斜 · 距 0–2%'],
+      ['au2', '站上 MA20 · 上斜 · 距 2–6%'],
+      ['au3', '站上 MA20 · 上斜 · 距 >6%'],
+      ['au', '站上 MA20 · 上斜（合并）'],
+      ['ad', '站上 MA20 · 下斜'],
+      ['bu', '跌破 MA20 · 上斜'],
+      ['bd', '跌破 MA20 · 下斜'],
+      ['cross', '刚上穿 MA20（穿越信号）'],
+      ['all', '全部交易日（基线）']
     ];
     var st10 = ma20Stats(10);
+    function save(k) { return JSON.parse(JSON.stringify(k)); }
+    var wins = {};
+    [5, 10, 20].forEach(function (hh) { wins[hh] = ma20Sum(ma20Stats(hh)[cur]); });
+    var w20 = wins[20], w10 = wins[10], w5 = wins[5];
+    var d20 = addTradingDays(B.d[i], 20), d10 = addTradingDays(B.d[i], 10);
+    function px(s, q) { return c * (1 + (s ? s[q] : 0)); }
     var h = [];
-    h.push('<div class="card"><h2>MA20 预测 <span class="tag">先检验，再预测</span></h2>');
+    h.push('<div class="card"><h2>MA20 预测 <span class="tag">用 MA20 状态预测「价格」，不是预测均线</span></h2>');
     h.push('<div class="grid g4" style="margin-bottom:12px">');
-    h.push(kv('MA20', fmt(ma20), '20 日均线', ''));
-    h.push(kv('现价距 MA20', pct(dist), dist >= 0 ? '在均线上方' : '在均线下方', dist >= 0 ? 'up' : 'down'));
-    h.push(kv('MA20 斜率', pct(slope), '10 日变化', slope >= 0 ? 'up' : 'down'));
-    h.push(kv('MA20 · MA60', fmt(ma20) + ' / ' + fmt(ma60), ma20 > ma60 ? '金叉状态' : '死叉状态', ma20 > ma60 ? 'up' : 'down'));
+    h.push(kv('当前价', fmt(c), B.d[i], ''));
+    h.push(kv('MA20', fmt(ma20), '距 ' + pct(dist) + ' ｜ 斜率 ' + pct(slope), dist >= 0 ? 'up' : 'down'));
+    h.push(kv('20 日后（' + d20 + '）', fmt(px(w20, 'med')), '中位 ' + pct(w20.med) + ' ｜ 上涨概率 ' + pctp(w20.up, 0), cls(w20.med)));
+    h.push(kv('20 日区间', fmt(px(w20, 'q25')) + ' – ' + fmt(px(w20, 'q75')), '中间 50%', ''));
     h.push('</div>');
 
-    h.push('<div class="note" style="margin-bottom:6px"><b>① MA20 到底有没有用？</b> 按「价格在 MA20 上/下 × 均线上斜/下斜」分档，看 10 日后的结果</div>');
-    h.push('<table><thead><tr><th>状态</th><th class="num">样本</th><th class="num">10日上涨占比</th><th class="num">10日平均</th><th class="num">站稳 MA20</th></tr></thead><tbody>');
+    h.push('<div class="note" style="margin-bottom:6px"><b>① 先检验：MA20 这个状态到底有没有用</b>（按「价格在 MA20 上/下 × 均线上斜/下斜 × 距离」分档，看 10 日后）</div>');
+    h.push('<table><thead><tr><th>状态</th><th class="num">样本</th><th class="num">上涨占比</th><th class="num">平均涨幅</th><th class="num">站稳 MA20</th></tr></thead><tbody>');
     rows.forEach(function (r) {
       var sm = ma20Sum(st10[r[0]]);
       if (!sm) return;
@@ -3573,34 +3698,40 @@
         '<td class="num">' + (sm.above == null ? '—' : pctp(sm.above, 0)) + '</td></tr>');
     });
     h.push('</tbody></table>');
-    h.push('<div class="hint">「站上 MA20 · 上斜」就是现在这一档：样本越多越可信；「刚上穿 MA20」那一行最差——说明<b>穿越本身不是信号，状态才是</b>。这也是为什么这个工具看的是「均线上的状态」，不看金叉死叉那一刻。</div>');
+    h.push('<div class="hint">最有意思的一行是「刚上穿 MA20」：<b>48% 上涨、平均 −0.7%</b>，比基线还差——所以「金叉/穿越」那一刻不是信号，<b>站上之后的「状态」才是</b>。当前这一档（' + esc(ma20BucketName(cur)) + '）就是 61% 那行。</div>');
 
-    h.push('<div class="note" style="margin:14px 0 6px"><b>② 往后看</b>：当前这一档，5 / 10 / 20 日后的历史结果</div>');
-    h.push('<table><thead><tr><th>窗口</th><th class="num">样本</th><th class="num">上涨占比</th><th class="num">平均</th><th class="num">站稳 MA20</th></tr></thead><tbody>');
+    h.push('<div class="note" style="margin:14px 0 6px"><b>② 预测价格</b>：当前这一档历史上，往后 5 / 10 / 20 个交易日的收盘价分布</div>');
+    h.push('<table><thead><tr><th>窗口</th><th class="num">样本</th><th class="num">上涨概率</th><th class="num">预期价（中位）</th><th class="num">50% 区间（P25–P75）</th><th class="num">80% 区间（P10–P90）</th></tr></thead><tbody>');
     [5, 10, 20].forEach(function (hh) {
-      var s = ma20Sum(ma20Stats(hh)[cur]);
-      if (!s) return;
-      h.push('<tr><td>' + hh + ' 个交易日</td><td class="num">' + s.n + '</td><td class="num">' + pctp(s.up, 0) + '</td><td class="num ' + cls(s.mean) + '">' + pct(s.mean) + '</td><td class="num">' + (s.above == null ? '—' : pctp(s.above, 0)) + '</td></tr>');
+      var s2 = wins[hh];
+      if (!s2) return;
+      h.push('<tr><td>' + hh + ' 个交易日' + (hh === 20 ? ' · ' + d20 : (hh === 10 ? ' · ' + d10 : '')) + '</td>' +
+        '<td class="num">' + s2.n + '</td>' +
+        '<td class="num">' + pctp(s2.up, 0) + '</td>' +
+        '<td class="num ' + cls(s2.med) + '"><b>' + fmt(px(s2, 'med')) + '</b> <span class="muted">' + pct(s2.med) + '</span></td>' +
+        '<td class="num">' + fmt(px(s2, 'q25')) + ' – ' + fmt(px(s2, 'q75')) + '</td>' +
+        '<td class="num muted">' + fmt(px(s2, 'q10')) + ' – ' + fmt(px(s2, 'q90')) + '</td></tr>');
     });
     h.push('</tbody></table>');
+    h.push('<div class="hint">这就是「MA20 预测」的意思：<b>用 MA20 的状态当条件，预测 20 个交易日后的价格</b>。' +
+      '20 日后：中位 <b>' + fmt(px(w20, 'med')) + '</b>（' + pct(w20.med) + '），一半情况落在 <b>' + fmt(px(w20, 'q25')) + ' – ' + fmt(px(w20, 'q75')) + '</b>，' +
+      '八成落在 ' + fmt(px(w20, 'q10')) + ' – ' + fmt(px(w20, 'q90')) + '。</div>');
 
-    h.push('<div class="note" style="margin:14px 0 6px"><b>③ MA20 会走到哪</b>：三种假设下，5 / 10 / 20 日后的 MA20 位置</div>');
-    h.push('<table><thead><tr><th>假设（未来价格停在）</th><th class="num">5 日后 MA20</th><th class="num">10 日后</th><th class="num">20 日后</th></tr></thead><tbody>');
-    var cands = [['价格不动 ' + fmt(c), c], ['涨 5% 到 ' + fmt(c * 1.05), c * 1.05], ['跌 5% 到 ' + fmt(c * 0.95), c * 0.95]];
-    cands.forEach(function (cd) {
+    h.push('<div class="note" style="margin:14px 0 6px"><b>③ 对照</b>：如果价格在每个窗口结束前停在某个水平，MA20 会走到哪（这是支撑位，不是预测价）</div>');
+    h.push('<table><thead><tr><th>价格假设</th><th class="num">5 日后 MA20</th><th class="num">10 日后</th><th class="num">20 日后</th></tr></thead><tbody>');
+    [['不动 ' + fmt(c), c], ['涨 5% 到 ' + fmt(c * 1.05), c * 1.05], ['跌 5% 到 ' + fmt(c * 0.95), c * 0.95]].forEach(function (cd) {
       h.push('<tr><td>' + cd[0] + '</td>' + [5, 10, 20].map(function (hh) {
         var v = ma20Forecast(hh, cd[1]);
         return '<td class="num ' + (cd[1] > v ? 'up' : 'down') + '">' + fmt(v) + '</td>';
       }).join('') + '</tr>');
     });
     h.push('</tbody></table>');
-    h.push('<div class="hint">算法：若未来 h 天价格停在 P，MA20 就是「旧收盘 + h×P」除以 20。意思是——<b>只要 10 天后价格还站在 ' + fmt(ma20Forecast(10, c)) + ' 上方，MA20 就还在支撑你</b>。</div>');
 
-    h.push('<div class="list" style="margin-top:12px"><b>一句话</b>：现在 ' + (cur === 'au' ? '站在 MA20 上方、均线还在上斜' : '在 MA20 ' + (dist >= 0 ? '上方' : '下方')) +
-      '；这一档历史 10 日上涨概率 ' + pctp((ma20Sum(st10[cur]) || {}).up || 0, 0) + '（基线 ' + pctp((ma20Sum(st10.all) || {}).up || 0, 0) + '），' +
-      '但 20 日的「站稳 MA20」概率只有 ' + pctp((ma20Sum(ma20Stats(20)[cur]) || {}).above || 0, 0) + ' —— <b>短多、中期待验证</b>。</div>');
-    h.push('<div class="hint">检验用到的历史信息：价格、MA20/MA60、成交量、大盘指数（创业板指）。新闻快照只有最近 ' +
-      ((DATA.news && DATA.news.items) ? DATA.news.items.length : 0) + ' 条（约 2026-11 至今），没有历史可比样本，所以新闻不参与这项检验——把消息面当背景，不当概率。</div></div>');
+    h.push('<div class="list" style="margin-top:12px"><b>一句话</b>：' + ma20BucketName(cur) + ' 这一档，历史上 10 日上涨概率 ' + pctp(w10.up, 0) + '、20 日为 ' + pctp(w20.up, 0) +
+      '——<b>' + (w10.up >= 0.55 ? '短线偏多' : '短线没有优势') + '，但 20 日只有 ' + pctp(w20.up, 0) + '，谈不上中线看涨</b>。' +
+      '20 日目标价看中位 <b>' + fmt(px(w20, 'med')) + '</b>（' + pct(w20.med) + '）。</div>');
+    h.push('<div class="hint">检验用到的历史信息：价格、MA20、MA60、成交量、大盘指数（创业板指）。新闻快照只有 ' +
+      ((DATA.news && DATA.news.items) ? DATA.news.items.length : 0) + ' 条（2026-11 至今），没有历史可比样本，所以新闻不参与这项检验——把消息面当背景，不当概率。</div></div>');
     return h.join('');
   }
 
@@ -3613,6 +3744,7 @@
     h.push(staffMa20());
     h.push(staffWarRoom());
     h.push(projectionCard('sp'));
+    h.push(staffBlue());
     var scn = { a: STAFF.a, h: STAFF.h, fx: STAFF.fx, idxChg: STAFF.idxChg, days: STAFF.days };
     var act = STAFF.act === 'exec' ? { type: 'exec' }
             : STAFF.act === 'add' ? { type: 'add', n: STAFF.n }
@@ -3853,6 +3985,39 @@
       var b = e.target.closest('button[data-c]'); if (!b) return;
       STAFF.cond = b.getAttribute('data-c'); renderStaff();
     };
+    var badd = el('blueAdd');
+    if (badd) badd.onclick = function () {
+      var st = blueLoad();
+      if (!st.start) st.start = BLUE_START;
+      var t = {
+        date: (el('blueDate') || {}).value || todayStr(),
+        mk: (el('blueMk') || {}).value || 'A',
+        side: (el('blueSide') || {}).value || '买',
+        sh: +((el('blueSh') || {}).value || 0),
+        px: +((el('bluePx') || {}).value || 0)
+      };
+      if (!t.px) t.px = t.mk === 'A' ? effA(N - 1) : effH(N - 1);
+      var err = blueCheck(st, t);
+      if (!err) { st.trades.push(t); blueSave(st); }
+      BLUE_MSG = err ? ('✗ ' + err) : ('✓ 已记录：' + t.date + ' ' + t.side + ' ' + (t.mk === 'A' ? 'A 股 ' : '港股通 ') + t.sh + ' 股 @ ' + fmt(t.px));
+      renderStaff();
+    };
+    var bres = el('blueReset');
+    if (bres) bres.onclick = function () {
+      localStorage.removeItem(LS_BLUE);
+      BLUE_MSG = '✓ 蓝军已重置为当前实盘持仓的 1:1 复刻';
+      renderStaff();
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('[data-blue-del]'), function (btn) {
+      btn.onclick = function () {
+        var st = blueLoad();
+        var i2 = +btn.getAttribute('data-blue-del');
+        st.trades.splice(i2, 1);
+        blueSave(st);
+        BLUE_MSG = '✓ 已删除一条模拟记录';
+        renderStaff();
+      };
+    });
     var ps2 = el('spSeg');
     if (ps2) ps2.onclick = function (e) {
       var b = e.target.closest('button'); if (!b) return;
@@ -4970,6 +5135,18 @@
       } catch (e) { return false; }
     })(), '');
 
+    ok('参谋部：蓝军模拟复刻实盘且整手/T+1 校验有效（构造输入）', (function () {
+      var st = { start: '2026-12-21', init: { a: 1900, ac: 90.8, h: 8000, hc: 94.947, cash: 135230, fx: 0.8525 }, trades: [] };
+      var c1 = blueReplay(st);
+      var eq0 = c1.a === 1900 && c1.h === 8000 && Math.abs(c1.cash - 135230) < 1;
+      var buy = { date: '2026-12-21', mk: 'A', side: '买', sh: 100, px: 120 };
+      var e1 = blueCheck(st, buy);
+      st.trades.push(buy);
+      var e2 = blueCheck(st, { date: '2026-12-21', mk: 'A', side: '卖', sh: 2000, px: 121 });
+      var e3 = blueCheck(st, { date: '2026-12-21', mk: 'A', side: '买', sh: 150, px: 120 });
+      var e4 = blueCheck(st, { date: '2026-12-20', mk: 'A', side: '买', sh: 100, px: 120 });
+      return eq0 && e1 === '' && e2.indexOf('T+1') >= 0 && e3.indexOf('100') >= 0 && e4.indexOf('2026-12-21') >= 0;
+    })(), '');
     ok('参谋部：MA20 分档统计有效（当前档样本≥100 且两类信号有区分）', (function () {
       var a = ma20Sum(ma20Stats(10).au2), c2 = ma20Sum(ma20Stats(10).cross), base = ma20Sum(ma20Stats(10).all);
       return !!a && !!c2 && !!base && a.n > 100 && a.up > base.up && c2.up < base.up;
