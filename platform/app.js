@@ -2457,6 +2457,94 @@
   }
 
   /* ================= 渲染：规则 ================= */
+  /* ================= 渲染：蓝军 ================= */
+  function loadBlue() {
+    try {
+      fetch('blue.json?t=' + Date.now()).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+        if (j && j.a != null) { DATA.blue = j; if (S.tab === 'blue') renderBlue(); }
+      }).catch(function () { });
+    } catch (e) { }
+  }
+
+  function renderBlue() {
+    var pane = el('pane-blue');
+    if (!pane) return;
+    var b = DATA.blue;
+    if (!b) {
+      pane.innerHTML = '<div class="card"><h2>蓝军</h2><div class="note">蓝军还没启动。它会在下一个交易时段自动开始盯盘。</div></div>';
+      return;
+    }
+    var pA = effA(N - 1), pH = effH(N - 1), fx = b.fx || effFx();
+    var eq = b.a * pA + b.h * pH * fx + b.cash;
+    var mStart = b.month_start || eq;
+    var mRet = mStart ? eq / mStart - 1 : 0;
+    var tgt = b.target_monthly || 0.10;
+    var progress = Math.max(0, Math.min(1, mRet / tgt));
+    var h = [];
+    h.push('<div class="card"><h2>蓝军 <span class="tag">AI 模拟盘 · 目标每月 +' + (tgt * 100).toFixed(0) + '% · 它自己看盘、自己决定</span></h2>');
+    h.push('<div class="grid g4">');
+    h.push(kv('蓝军权益', money(eq), '初始 ' + money(b.month_start || eq), cls(mRet)));
+    h.push(kv('本月收益', pct(mRet, 2), '目标 +' + (tgt * 100).toFixed(0) + '% ｜ 每月 ' + (b.month || ''), cls(mRet)));
+    h.push(kv('仓位 / 现金', pctp((b.a * pA + b.h * pH * fx) / eq) + ' / ' + pctp(b.cash / eq), 'A ' + b.a + ' 股 ｜ H ' + b.h + ' 股', ''));
+    h.push(kv('心跳', (b.pulse || '—').slice(5), '最近一次醒来', ''));
+    h.push('</div>');
+    h.push('<div class="bar" style="margin:12px 0 4px"><i style="width:' + (progress * 100).toFixed(0) + '%;background:' + (mRet >= 0 ? '#ff5a68' : '#2fd07a') + '"></i></div>');
+    h.push('<div class="note" style="margin-bottom:12px">本月目标进度 ' + (progress * 100).toFixed(0) + '%' + (mRet >= tgt ? ' <b class="up">已达标</b>' : '，还差 ' + pct(tgt - mRet, 1)) + '</div>');
+    h.push('<div class="hint">蓝军和你 1:1 复刻筹码，但它自己交易、自己不套规则，目标每月 +' + (tgt * 100).toFixed(0) + '%。你只能看，不能改。</div></div>');
+
+    /* 今日动作 */
+    var trades = (b.trades || []).slice().reverse();
+    h.push('<div class="card"><h2>它的操作 <span class="tag">' + trades.length + ' 笔</span></h2>');
+    if (!trades.length) {
+      h.push('<div class="note">还没有出手。它在等。</div>');
+    } else {
+      trades.forEach(function (t) {
+        h.push('<div style="padding:10px 0;border-bottom:1px solid var(--line)">' +
+          '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline">' +
+          '<span class="muted">' + esc(t.ts || '') + '</span>' +
+          '<b class="' + (t.side === '买' ? 'up' : 'down') + '">' + esc(t.side) + ' ' + esc(t.mk === 'A' ? 'A 股' : 'H 股') + ' ' + t.sh + ' 股 @ ' + fmt(t.px) + '</b>' +
+          '<span class="muted">心情：' + esc(t.mood || '') + '</span></div>' +
+          '<div class="note" style="margin-top:4px">' + esc(t.why || '') + '</div></div>');
+      });
+    }
+    h.push('</div>');
+
+    /* 手记 */
+    var notes = (b.notes || []).slice().reverse().slice(0, 30);
+    h.push('<div class="card"><h2>蓝军手记 <span class="tag">它自己写下的</span></h2>');
+    if (!notes.length) h.push('<div class="note">还没写下什么。</div>');
+    notes.forEach(function (n) {
+      h.push('<div style="padding:8px 0;border-bottom:1px solid var(--line)"><span class="muted" style="font-variant-numeric:tabular-nums">' + esc(n.ts || '') + '</span><div>' + esc(n.text || '') + '</div></div>');
+    });
+    h.push('</div>');
+
+    /* 日记 */
+    var js = (b.journal || []).slice().reverse().slice(0, 30);
+    h.push('<div class="card"><h2>每日复盘 <span class="tag">' + (b.journal || []).length + ' 篇</span></h2>');
+    if (!js.length) h.push('<div class="note">收盘后它会写第一篇。</div>');
+    js.forEach(function (j) {
+      h.push('<div style="padding:10px 0;border-bottom:1px solid var(--line)">' +
+        '<div><b>' + esc(j.date || '') + '</b> <span class="muted">' + esc(j.title || '') + '</span></div>' +
+        '<div class="note" style="margin-top:4px;white-space:pre-wrap">' + esc(j.text || '') + '</div></div>');
+    });
+    h.push('</div>');
+
+    /* 净值曲线 */
+    var ser = b.eqs || [];
+    if (ser.length > 1) {
+      var vals = ser.map(function (x) { return x.eq; });
+      var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+      var W = 1080, HGT = 140, pad = 16;
+      var pts = vals.map(function (v, i) { return [pad + i / (vals.length - 1) * (W - pad * 2), pad + (hi - v) / ((hi - lo) || 1) * (HGT - pad * 2)]; });
+      h.push('<div class="card"><h2>净值 <span class="tag">' + ser[0].date + ' → ' + ser[ser.length - 1].date + '</span></h2>');
+      h.push('<svg viewBox="0 0 ' + W + ' ' + HGT + '" style="width:100%;height:' + HGT + 'px;display:block">' +
+        '<polyline points="' + pts.map(function (p) { return p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' ') + '" fill="none" stroke="#4da3ff" stroke-width="2"/>' +
+        '<text x="8" y="14" fill="#5f6b80" font-size="11">' + money(hi) + '</text>' +
+        '<text x="8" y="' + (HGT - 4) + '" fill="#5f6b80" font-size="11">' + money(lo) + '</text></svg></div>');
+    }
+    pane.innerHTML = h.join('');
+  }
+
   function renderRules() {
     var r = S.rules, h = [];
     h.push('<div class="card"><h2>目标仓位结构 <span class="tag">三项之和须为 100%</span></h2>');
@@ -3566,61 +3654,6 @@
     return '';
   }
 
-  function staffBlue() {
-    var st = blueLoad();
-    if (!st.start) st.start = BLUE_START;
-    if (!st.start) st.start = BLUE_START;
-    var cur = blueReplay(st);
-    var fx = effFx();
-    var pA = effA(N - 1), pH = effH(N - 1);
-    var stockA = cur.a * pA, stockH = cur.h * pH * fx;
-    var equity = stockA + stockH + cur.cash;
-    var initEq = st.init.a * pA + st.init.h * pH * fx + st.init.cash;
-    var pnl = equity - initEq;
-    var today = todayStr();
-    var canTrade = today >= st.start;
-    var h = [];
-
-    h.push('<div class="card"><h2>蓝军模拟 <span class="tag">与实盘 1:1 复刻 · 人工手动交易 · 从 ' + st.start + ' 起</span></h2>');
-    h.push('<div class="grid g4">');
-    h.push(kv('蓝军权益', money(equity), '实盘权益 ' + money(valuate(N - 1).equity), cls(pnl)));
-    h.push(kv('初始权益（同一价格计）', money(initEq), '比你今日实盘少赚/多赚 ' + money(pnl), cls(pnl)));
-    h.push(kv('A 股', cur.a + ' 股', '成本 ' + fmt(cur.ac) + ' ｜ 现价 ' + fmt(pA), ''));
-    h.push(kv('现金', money(cur.cash), '占比 ' + pctp(equity ? cur.cash / equity : 0), ''));
-    h.push('</div>');
-    h.push('<div class="note" style="margin:10px 0 6px">港股通 <b>' + cur.h + '</b> 股 ｜ 成本 ' + fmt(cur.hc) + ' HKD ｜ 现价 ' + fmt(pH) + ' HKD ｜ 折合 ' + money(stockH) + '</div>');
-    h.push('<div class="hint">这会 1:1 复制你此刻的真实持仓作为起点，之后完全由你手动记录买卖——不套规则、不自动下单，专用来对照「我的真实决策 vs 我自己另一条路」。' +
-      'A 股整手、T+1；港股通 100 股整数倍、T+0；' + (canTrade ? '今天开始可以记录交易。' : '从 <b>' + st.start + '</b> 起才能记录交易。') + '</div>');
-
-    /* 交易表单 */
-    h.push('<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center">');
-    h.push('<select id="blueMk" class="btn sm" style="padding:7px 8px;width:auto"><option value="A">A 股</option><option value="H">港股通</option></select>');
-    h.push('<select id="blueSide" class="btn sm" style="padding:7px 8px;width:auto"><option value="买">买入</option><option value="卖">卖出</option></select>');
-    h.push('<input id="blueSh" class="btn sm" style="width:90px;padding:7px 8px" placeholder="股数" inputmode="numeric">');
-    h.push('<input id="bluePx" class="btn sm" style="width:90px;padding:7px 8px" placeholder="价（默认现价）" inputmode="decimal">');
-    h.push('<input id="blueDate" class="btn sm" style="padding:7px 8px" value="' + today + '" min="' + st.start + '">');
-    h.push('<button class="btn sm primary" id="blueAdd">记录</button>');
-    h.push('<button class="btn sm ghost" id="blueReset">重置蓝军</button>');
-    h.push('</div>');
-    h.push('<div class="note" id="blueMsg" style="margin-top:6px;min-height:18px">' + (BLUE_MSG ? esc(BLUE_MSG) : '') + '</div>');
-    BLUE_MSG = null;
-
-    /* 记录列表 */
-    if (st.trades.length) {
-      h.push('<table style="margin-top:8px"><thead><tr><th>日期</th><th>市场</th><th>方向</th><th class="num">股数</th><th class="num">价格</th><th class="num">金额</th><th></th></tr></thead><tbody>');
-      st.trades.slice().reverse().forEach(function (t, ri) {
-        var i2 = st.trades.length - 1 - ri;
-        h.push('<tr><td>' + t.date + '</td><td>' + (t.mk === 'A' ? 'A 股' : '港股通') + '</td><td class="' + (t.side === '买' ? 'up' : 'down') + '">' + t.side + '</td>' +
-          '<td class="num">' + t.sh + '</td><td class="num">' + fmt(t.px) + '</td><td class="num">' + money(t.px * t.sh * (t.mk === 'A' ? 1 : fx)) + '</td>' +
-          '<td><button class="btn sm ghost" data-blue-del="' + i2 + '">删</button></td></tr>');
-      });
-      h.push('</tbody></table>');
-    } else {
-      h.push('<div class="note" style="margin-top:8px">还没有模拟交易。</div>');
-    }
-    h.push('</div>');
-    return h.join('');
-  }
 
   function staffVerdict() {
     var i = N - 1, f = F[i], c = B.c[i];
@@ -3744,7 +3777,7 @@
     h.push(staffMa20());
     h.push(staffWarRoom());
     h.push(projectionCard('sp'));
-    h.push(staffBlue());
+
     var scn = { a: STAFF.a, h: STAFF.h, fx: STAFF.fx, idxChg: STAFF.idxChg, days: STAFF.days };
     var act = STAFF.act === 'exec' ? { type: 'exec' }
             : STAFF.act === 'add' ? { type: 'add', n: STAFF.n }
@@ -4682,7 +4715,7 @@
   }
 
   function renderAll() {
-    renderHeader(); renderHero(); renderDecision(); renderStaff(); renderMarket(); renderRules(); renderResearch(); renderNews(); renderFinance(); renderReview();
+    renderHeader(); renderHero(); renderDecision(); renderStaff(); renderMarket(); renderResearch(); renderNews(); renderFinance(); renderReview(); renderBlue();
     switchTab(S.tab);
   }
 
@@ -4735,6 +4768,7 @@
       if (!document.hidden) loadIntradayBox();
     }
     if (t === 'decision') renderDecision();
+    if (t === 'blue') loadBlue();
     if (t === 'news') { if (!NEWS_LIVE) loadNewsLive(); renderNews(); }
   }
 
@@ -4770,6 +4804,7 @@
   loadIntradayBox();
   loadLive();
   setInterval(function () { if (!document.hidden) loadLive(); }, 60000);
+  setInterval(function () { if (!document.hidden && S.tab === 'blue') loadBlue(); }, 30000);
   setInterval(function () { if (!document.hidden) loadIntradayBox(); }, 20000);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) { loadLive(); loadIntradayBox(); }

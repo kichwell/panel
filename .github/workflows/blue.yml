@@ -1,0 +1,49 @@
+name: blue-army
+
+# 蓝军：AI 模拟交易员。交易时段每 5 分钟醒一次（GitHub 定时器常有延迟），收盘后写复盘。
+# 它只写 data/blue.json + docs/blue.json（页面运行时读取），不重建整站 —— 这样每 5 分钟一次也不会把仓库撑大。
+on:
+  schedule:
+    # 交易日 09:00–15:55 CST（01:00–07:55 UTC）每 5 分钟
+    - cron: "*/5 1-7 * * 1-5"
+    # 16:05 CST（08:05 UTC）收盘后，确保复盘写完
+    - cron: "5 8 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: blue-army
+  cancel-in-progress: false
+
+jobs:
+  blue:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 蓝军醒来看盘
+        run: python3 -m src.blue || echo "蓝军这次没醒成，等一下再来"
+
+      - name: 把状态发布到页面
+        run: |
+          mkdir -p docs
+          cp data/blue.json docs/blue.json
+
+      - name: 提交并推送
+        run: |
+          git config user.name "blue-army[bot]"
+          git config user.email "blue-army@users.noreply.github.com"
+          git add data/blue.json docs/blue.json
+          if git diff --staged --quiet; then
+            echo "无变化"
+          else
+            git commit -m "blue: $(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M')"
+            git pull --rebase -q origin main || true
+            git push
+          fi

@@ -49,6 +49,17 @@ def _public_position(position: Dict) -> Dict:
     return p
 
 
+def _load_blue():
+    path = os.path.join(ROOT, "data", "blue.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
 def _load_trades():
     path = os.path.join(ROOT, "config", "trades.csv")
     if not os.path.exists(path):
@@ -155,6 +166,7 @@ def build(public: bool = False, check: bool = False, docs: bool = False) -> str:
         "events": events,
         "ref": ref,
         "trades": _load_trades(),
+        "blue": _load_blue(),
         "fin": [{"d": f["date"], "q": f["qdate"], "l": f["label"], "rev": f["revenue"], "np": f["netprofit"],
                  "yr": f["yoy_rev"], "yn": f["yoy_np"], "gm": f["gross_margin"], "roe": f["roe"],
                  "eps": f["eps"], "bps": f["bps"]} for f in fin],
