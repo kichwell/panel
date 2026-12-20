@@ -3171,7 +3171,9 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
     for (var g = 0; g <= 4; g++) {
       var gv = lo + (hi - lo) * g / 4, gy = Y(gv);
       s.push('<line x1="' + padL + '" y1="' + gy.toFixed(1) + '" x2="' + (padL + cw) + '" y2="' + gy.toFixed(1) + '" stroke="#151d2a"/>');
-      s.push('<text x="' + (padL + cw + 8) + '" y="' + (gy + 4).toFixed(1) + '" fill="#5f6b80" font-size="10">' + fmt(gv) + '</text>');
+      if (!cfg.fwdN) {
+        s.push('<text x="' + (padL + cw + 8) + '" y="' + (gy + 4).toFixed(1) + '" fill="#5f6b80" font-size="10">' + fmt(gv) + '</text>');
+      }
     }
     var bw = Math.max(1.4, cw / Math.max(1, end - start) * 0.62);
     for (k = start; k < end; k++) {
@@ -3363,29 +3365,32 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
       p: cnt.map(function (c) { return c / n; }) };
   }
 
-  function projectionCard() {
+  var PROJ_CFGS = {};
+  function projectionCard(uid) {
+    uid = uid || 'proj';
     var i = N - 1, close = B.c[i];
     var d = forwardDist(PROJ_H, PROJ_COND);
     var endDate = addTradingDays(B.d[i], PROJ_H);
-    PROJ_CFG = {
+    PROJ_CFGS[uid] = {
       fwdN: PROJ_H, fixed: true, H: 340,
       fan: { q10: close * (1 + d.q10), q25: close * (1 + d.q25), q50: close * (1 + d.q50),
              q75: close * (1 + d.q75), q90: close * (1 + d.q90) }
     };
+    PROJ_CFG = PROJ_CFGS[uid];
     var labels = ['大跌 < −8%', '下跌 −8~−3%', '震荡 −3~+3%', '上涨 +3~8%', '大涨 > +8%'];
     var h = [];
     h.push('<div class="card"><h2>走势推演 <span class="tag">历史同条件的收益分布 · ' + d.n + ' 个样本</span></h2>');
     h.push('<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">');
-    h.push('<div class="seg sm" id="projSeg">');
+    h.push('<div class="seg sm" id="' + uid + 'Seg">');
     [10, 20, 40].forEach(function (hh) { h.push('<button data-h="' + hh + '" class="' + (PROJ_H === hh ? 'on' : '') + '">' + hh + ' 日</button>'); });
     h.push('</div>');
-    h.push('<div class="seg sm" id="condSeg">');
+    h.push('<div class="seg sm" id="' + uid + 'Cond">');
     [['state', '状态'], ['state+macd', '状态+MACD'], ['rsi', 'RSI'], ['kdj', 'KDJ'], ['wr', 'WR']].forEach(function (o) {
       h.push('<button data-c="' + o[0] + '" class="' + (PROJ_COND === o[0] ? 'on' : '') + '">' + o[1] + '</button>');
     });
     h.push('</div></div>');
     h.push('<div class="note" style="margin-bottom:8px">当前条件：<b>' + condLabel(PROJ_COND, i) + '</b></div>');
-    h.push('<div id="projChart"></div>');
+    h.push('<div id="' + uid + 'Chart"></div>');
     h.push('<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:8px 0 14px" class="note">');
     h.push('<span>' + B.d[i] + ' · ' + fmt(close) + '</span><span>推演终点 ' + endDate + '（+' + PROJ_H + ' 个交易日）</span></div>');
     h.push('<div class="grid g5" style="margin-bottom:12px">');
@@ -3722,11 +3727,156 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
     });
   }
 
+  /* ================= 参谋部：战局（大趋势 / 战场 / 多空因子 / 目标位） ================= */
+  function staffWarRoom() {
+    var i = N - 1, f = F[i], c = B.c[i];
+    var ma20 = f.ma20, ma60 = f.ma60, slope = f.slope20 || 0;
+    var hi60 = f.hi60, lo60 = f.lo60, boxW = Math.max(0.01, hi60 - lo60);
+    var boxPos = Math.max(0, Math.min(1, (c - lo60) / boxW));
+    var allHigh = 0, allLow = 1e9, k;
+    for (k = 0; k < N; k++) { if (B.h[k] > allHigh) allHigh = B.h[k]; if (B.l[k] < allLow) allLow = B.l[k]; }
+    var hi20 = 0, lo20 = 1e9;
+    for (k = Math.max(0, N - 20); k < N; k++) { if (B.h[k] > hi20) hi20 = B.h[k]; if (B.l[k] < lo20) lo20 = B.l[k]; }
+
+    var trend;
+    if (c > ma20 && ma20 > ma60 && slope >= 0.005) trend = { k: 'up', n: '上升趋势', d: '价格站上 MA20，MA20 又在 MA60 之上，且 MA20 仍在上斜 —— 多头结构完整。' };
+    else if (c < ma20 && ma20 < ma60 && slope <= -0.005) trend = { k: 'down', n: '下降趋势', d: '价格跌破 MA20，MA20 又在 MA60 之下，且 MA20 仍在下斜 —— 空头结构未破坏。' };
+    else trend = { k: 'box', n: '箱体震荡', d: '均线交错或走平，方向未定 —— 上下沿都是可交易的边界。' };
+
+    /* 因子 */
+    var fac = [];
+    fac.push({ n: '趋势结构', v: '现价 ' + fmt(c) + ' ｜ MA20 ' + fmt(ma20) + ' ｜ MA60 ' + fmt(ma60),
+      dir: (c > ma20 && ma20 > ma60) ? 1 : (c < ma20 && ma20 < ma60 ? -1 : 0),
+      why: '价格与两条均线的相对位置' });
+
+    var idxNow = IDX.length ? IDX[N - 1] : null, idxBase = IDX.length > 20 ? IDX[N - 21] : null;
+    var idxMa = null; if (IDX.length >= 20) { var sIx = 0, cIx = 0; for (k = N - 20; k < N; k++) { if (IDX[k] != null) { sIx += IDX[k]; cIx++; } } if (cIx === 20) idxMa = sIx / 20; }
+    var idxChg = idxNow && idxBase ? idxNow / idxBase - 1 : null;
+    fac.push({ n: '大盘（创业板指）', v: idxNow ? fmt(idxNow, 0) + ' ｜ 20日 ' + pct(idxChg) + ' ｜ ' + (idxMa && idxNow > idxMa ? '在20日线上' : '在20日线下') : '未接入',
+      dir: idxChg == null ? 0 : (idxChg > 0.02 && idxNow > idxMa ? 1 : (idxChg < -0.02 && idxNow < idxMa ? -1 : 0)),
+      why: '市场整体风险偏好' });
+
+    var v5 = 0, v20 = 0;
+    for (k = N - 5; k < N; k++) v5 += B.v[k];
+    for (k = N - 20; k < N; k++) v20 += B.v[k];
+    v5 /= 5; v20 /= 20;
+    var vr = v20 > 0 ? v5 / v20 : 0;
+    fac.push({ n: '量能', v: '5日均量 / 20日均量 = ' + vr.toFixed(2) + 'x',
+      dir: vr >= 1.15 ? 1 : (vr <= 0.85 ? -1 : 0), why: '资金是在进还是在撤' });
+
+    if (VAL && VAL.pe && VAL.pe.length) {
+      var peNow = VAL.pe[VAL.pe.length - 1], peArr = VAL.pe.filter(function (x) { return x != null; }).sort(function (a, b) { return a - b; });
+      var pePos = peNow != null ? peArr.filter(function (x) { return x <= peNow; }).length / peArr.length : null;
+      fac.push({ n: '估值（PE 分位）', v: (peNow != null ? peNow.toFixed(1) + 'x ｜ 历史 ' + (pePos * 100).toFixed(0) + ' 分位' : '无数据'),
+        dir: pePos == null ? 0 : (pePos <= 0.35 ? 1 : (pePos >= 0.7 ? -1 : 0)), why: '便宜（多） / 贵（空）' });
+    }
+
+    if (DATA.fin && DATA.fin.length) {
+      var fin = DATA.fin[DATA.fin.length - 1];
+      fac.push({ n: '业绩（' + fin.q + '）', v: '营收 ' + (fin.rev / 1e8).toFixed(0) + '亿 ' + pct(fin.yr == null ? null : fin.yr / 100) + ' ｜ 归母 ' + (fin.np / 1e8).toFixed(1) + '亿 ' + pct(fin.yn == null ? null : fin.yn / 100),
+        dir: (fin.yr > 0 && fin.yn > 0) ? 1 : ((fin.yr < 0 && fin.yn < 0) ? -1 : 0), why: '基本面是涨跌的地基' });
+    }
+
+    var prem = premAt(i);
+    fac.push({ n: 'AH 溢价', v: pct(prem) + '（H 折人民币 ÷ A − 1）',
+      dir: 0,
+      why: 'H 比 A 便宜时利好 H、相对利空 A；你两边都持有，按中性计' });
+
+    fac.push({ n: '区间位置', v: '在 60 日区间 ' + pct(boxPos) + ' 处',
+      dir: boxPos >= 0.8 ? -1 : (boxPos <= 0.2 ? 1 : 0), why: '越靠上越接近压力，越靠下越接近支撑' });
+
+    var bulls = fac.filter(function (x) { return x.dir > 0; }).length;
+    var bears = fac.filter(function (x) { return x.dir < 0; }).length;
+
+    /* 价位阶梯 */
+    var lv = [
+      { p: hi60, n: '60 日高', t: 'res' },
+      { p: allHigh, n: '历史最高', t: 'res' },
+      { p: ma20, n: 'MA20', t: 'sup' },
+      { p: ma60, n: 'MA60', t: 'sup' },
+      { p: lo20, n: '20 日低', t: 'sup' },
+      { p: lo60, n: '60 日低', t: 'sup' }
+    ].filter(function (x) { return x.p > 0; });
+    lv.sort(function (a, b) { return b.p - a.p; });
+    var pMin = Math.min(lo60, lo20, ma60, ma20, c) * 0.96;
+    var pMax = Math.max(allHigh, hi60, c) * 1.03;
+    var W = 1080, HGT = 250, padY = 18;
+    function Y(v) { return padY + (pMax - v) / (pMax - pMin) * (HGT - padY * 2); }
+    var svg = ['<svg viewBox="0 0 ' + W + ' ' + HGT + '" preserveAspectRatio="none" style="width:100%;height:' + HGT + 'px;display:block">'];
+    svg.push('<rect x="0" y="' + Y(hi60).toFixed(1) + '" width="' + W + '" height="' + (Y(lo60) - Y(hi60)).toFixed(1) + '" fill="rgba(77,163,255,.06)"/>');
+    lv.forEach(function (L) {
+      var y = Y(L.p), res = L.p > c, col = res ? '#ff5a68' : '#2fd07a';
+      svg.push('<line x1="0" y1="' + y.toFixed(1) + '" x2="' + (W - 150) + '" y2="' + y.toFixed(1) + '" stroke="' + col + '" stroke-width="1" stroke-dasharray="4 5" opacity=".55"/>');
+    });
+    var yc = Y(c);
+    svg.push('<line x1="0" y1="' + yc.toFixed(1) + '" x2="' + (W - 150) + '" y2="' + yc.toFixed(1) + '" stroke="#e8edf6" stroke-width="1.5"/>');
+    svg.push('<circle cx="' + (W - 156) + '" cy="' + yc.toFixed(1) + '" r="5" fill="#e8edf6"/>');
+    // 标签避让：按 y 排序后保证至少 15px 间距
+    var labs = lv.map(function (L) {
+      var res = L.p > c;
+      return { y: Y(L.p), col: res ? '#ff5a68' : '#2fd07a', txt: L.n + ' ' + fmt(L.p), sub: pct(L.p / c - 1), cur: false };
+    });
+    labs.push({ y: yc, col: '#e8edf6', txt: '现价 ' + fmt(c), sub: '', cur: true });
+    labs.sort(function (a, b) { return a.y - b.y; });
+    var lastY = -99;
+    labs.forEach(function (L) {
+      var ly = Math.max(L.y - 5, lastY + 16);
+      lastY = ly;
+      svg.push('<text x="8" y="' + ly.toFixed(1) + '" fill="' + L.col + '" font-size="12' + (L.cur ? '" font-weight="600' : '') + '">' + L.txt + '</text>');
+      if (L.sub) svg.push('<text x="' + (W - 146) + '" y="' + (L.y + 4).toFixed(1) + '" fill="#7f8a9e" font-size="11">' + L.sub + '</text>');
+    });
+    svg.push('</svg>');
+
+    var up1 = hi60, up2 = hi60 + boxW * 0.5;
+    var dn1 = lo60, dn2 = lo60 - boxW * 0.5;
+
+    var h = [];
+    h.push('<div class="card"><h2>战局 <span class="tag">大趋势：' + trend.n + ' · 箱体 ' + fmt(lo60) + '–' + fmt(hi60) + '</span></h2>');
+    h.push('<div class="list" style="margin-bottom:12px"><b>' + trend.n + '</b><br>' + trend.d +
+      '<br><span class="muted">箱体位置 ' + pct(boxPos) + '（0% = 下沿，100% = 上沿）｜ 多头因子 ' + bulls + ' 项 / 空头因子 ' + bears + ' 项</span></div>');
+    h.push(svg.join(''));
+    h.push('<div class="grid g2" style="margin-top:12px">');
+    h.push('<div class="list"><b class="up">向上看</b><br>第一目标 <b>' + fmt(up1) + '</b>（' + pct(up1 / c - 1) + '）— 60 日高 / 箱体上沿<br>测量目标 <b>' + fmt(up2) + '</b>（' + pct(up2 / c - 1) + '）— 箱体高度外推<br>历史最高 <b>' + fmt(allHigh) + '</b>（' + pct(allHigh / c - 1) + '）</div>');
+    h.push('<div class="list"><b class="down">向下看</b><br>第一支撑 <b>' + fmt(dn1) + '</b>（' + pct(dn1 / c - 1) + '）— 60 日低<br>跌破后测量目标 <b>' + fmt(dn2) + '</b>（' + pct(dn2 / c - 1) + '）— 箱体高度外推</div>');
+    h.push('</div>');
+    h.push('<table style="margin-top:12px"><thead><tr><th>因子</th><th>读到什么</th><th>偏向</th><th>为什么</th></tr></thead><tbody>');
+    fac.forEach(function (x) {
+      var chip = x.dir > 0 ? '<span class="chip ok">偏多</span>' : (x.dir < 0 ? '<span class="chip bad">偏空</span>' : '<span class="chip">中性</span>');
+      h.push('<tr><td>' + x.n + '</td><td>' + x.v + '</td><td>' + chip + '</td><td class="muted">' + x.why + '</td></tr>');
+    });
+    h.push('</tbody></table>');
+
+    /* 消息面：按关键词自动归类，只摆事实，不做情绪打分 */
+    var items = (DATA.news && DATA.news.items) || [];
+    if (items.length) {
+      var NEG = /禁售|败诉|召回|处罚|罚款|下调|亏损|减值|减持|关税|调查|侵权|坏账|终止|裁员|退市/;
+      var POS = /恢复|和解|达成协议|解禁|解除|获批|中标|回购|增持|新高|分红|增长|突破|涨价|获奖/;
+      var sorted = items.slice().sort(function (a, b) { return (a.date || '') < (b.date || '') ? 1 : -1; }).slice(0, 6);
+      var nNeg = 0, nPos = 0;
+      sorted.forEach(function (it) { var t = (it.title || '') + (it.summary || ''); if (POS.test(t)) nPos++; else if (NEG.test(t)) nNeg++; });
+      h.push('<div style="margin-top:14px"><b>消息面</b> <span class="muted" style="font-size:12px">最近 ' + sorted.length + ' 条 · 自动归类（关键词），只摆事实</span>');
+      h.push('<div style="margin-top:6px">');
+      sorted.forEach(function (it) {
+        var t = (it.title || '') + (it.summary || '');
+        // 先判「风险已解除」，避免把「禁售恢复」误标成风险
+        var tag = POS.test(t) ? '<span class="chip ok">积极</span>' : (NEG.test(t) ? '<span class="chip bad">风险</span>' : '<span class="chip">中性</span>');
+        h.push('<div style="display:flex;gap:8px;align-items:baseline;padding:4px 0;font-size:12.5px"><span class="muted" style="flex:none;font-variant-numeric:tabular-nums">' +
+          (it.date || '').slice(5, 10) + '</span>' + tag + '<span>' + esc(it.title || '') + '</span></div>');
+      });
+      h.push('</div><div class="hint">风险 ' + nNeg + ' 条 / 积极 ' + nPos + ' 条。关键词归类会有误判，以原文为准（新闻页可看全文链接）。</div></div>');
+    }
+
+    h.push('<div class="hint">这是把当下能拿到的证据摆在一张桌上，不是预测。因子之间会打架——打架本身就是信息：说明现在没有一边倒。</div></div>');
+    return h.join('');
+  }
+
   function renderStaff() {
     staffInit();
     var pane = el('pane-staff');
     if (!pane) return;
     var i = N - 1, R = S.rules, h = [];
+    h.push(staffWarRoom());
+    h.push(projectionCard('sp'));
     var scn = { a: STAFF.a, h: STAFF.h, fx: STAFF.fx, idxChg: STAFF.idxChg, days: STAFF.days };
     var act = STAFF.act === 'exec' ? { type: 'exec' }
             : STAFF.act === 'add' ? { type: 'add', n: STAFF.n }
@@ -3926,6 +4076,7 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
     /* 预案清单已移到决策页（执行层跟动作放一起） */
 
     pane.innerHTML = h.join('');
+    kDraw('spChart', PROJ_CFGS.sp || {});
     bindStaff();
   }
 
@@ -3964,6 +4115,16 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
       var b = e.target.closest('button[data-c]'); if (!b) return;
       STAFF.cond = b.getAttribute('data-c'); renderStaff();
     };
+    var ps2 = el('spSeg');
+    if (ps2) ps2.onclick = function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      PROJ_H = +b.getAttribute('data-h'); renderStaff();
+    };
+    var cs2 = el('spCond');
+    if (cs2) cs2.onclick = function (e) {
+      var b = e.target.closest('button[data-c]'); if (!b) return;
+      PROJ_COND = b.getAttribute('data-c'); renderStaff();
+    };
     var hs = el('sf_hz');
     if (hs) hs.onclick = function (e) {
       var b = e.target.closest('button[data-h]'); if (!b) return;
@@ -3976,7 +4137,7 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
     var sf = RES.stateForward, es = RES.episodeSummary, rp = RES.replay, h = [];
     h.push('<details style="margin-bottom:14px"><summary style="cursor:pointer;font-size:13px;color:var(--tx2);padding:6px 0">' +
       '走势推演（扇形图）<span class="tag">与参谋部局面判断同源，默认折叠</span></summary>');
-    h.push(projectionCard());
+    h.push(projectionCard('proj'));
     h.push('</details>');
     h.push('<div class="card"><h2>状态 → 未来 20 日收益</h2>');
     var gLo = 0, gHi = 0;
@@ -4034,7 +4195,7 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
     }
     h.push('</div>');
     el('pane-research').innerHTML = h.join('');
-    kDraw('projChart', PROJ_CFG || {});
+    kDraw('projChart', PROJ_CFGS.proj || {});
     var ps = el('projSeg');
     if (ps) ps.onclick = function (e) {
       var b = e.target.closest('button'); if (!b) return;
