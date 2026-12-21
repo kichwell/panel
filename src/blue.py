@@ -89,7 +89,10 @@ def ind(c, hi, lo, v) -> Dict:
             g = (g * 13 + up) / 14
             l2 = (l2 * 13 + dn) / 14
     rsi = 100 - 100 / (1 + g / l2) if l2 else 100.0
+    ma20_10ago = sum(c[n - 30:n - 10]) / 20 if n >= 30 else None
+    ma20_up = bool(sma(20) and ma20_10ago and sma(20) > ma20_10ago)
     return {
+        "ma20_up": ma20_up,
         "ma5": sma(5), "ma10": sma(10), "ma20": sma(20), "ma60": sma(60),
         "rsi": rsi, "hi60": max(hi[-60:]) if n >= 60 else max(hi), "lo60": min(lo[-60:]) if n >= 60 else min(lo),
         "vol20": sum(v[-21:-1]) / 20 if n >= 21 else v[-1], "last_vol": v[-1],
@@ -105,52 +108,112 @@ def _round_lot(sh: float, mk: str) -> int:
     return int(sh // lot * lot)
 
 
+BASE_A = 1900
+CUT_A = 600
+
+
+def hist_streak(c: List[float]) -> Tuple[int, int, List[Optional[float]]]:
+    """从历史收盘算「连续几天在 MA20 上方/下方」。"""
+    n = len(c)
+    ma = [sum(c[i - 19:i + 1]) / 20 if i >= 19 else None for i in range(n)]
+    below = above = 0
+    for i in range(n - 1, 18, -1):
+        if c[i] < ma[i]:
+            if above:
+                break
+            below += 1
+        else:
+            if below:
+                break
+            above += 1
+    return below, above, ma
+
+
+def _buy_to(a: int, cash: float, px: float, target: int) -> int:
+    """想买到 target 股，钱不够就买到钱花光（整手）。"""
+    want = target - a
+    if want <= 0:
+        return 0
+    cost = want * px * 1.001
+    if cash >= cost:
+        return want
+    return int(cash / (px * 1.001) // 100 * 100)
+
+
 def decide(st: Dict, q: Dict, i: Dict, month_ret: float, news_net: int) -> Tuple[Optional[Dict], str, str]:
-    """蓝军的头脑。返回 (动作或 None, 理由, 心情)。"""
+    """蓝军的头脑 v2。
+
+    回测（2026-09-21 → 12-18）教会我两件事：
+    1) 一跌破 MA20 就天天卖 200 股 = 白送手续费还越卖越低 → 改成「连 3 天收在 MA20 下方，一次砍到 600 股」；
+    2) 一百两百股的手笔对 106 万的盘子来说就是挠痒 → 按仓位出手（1900 ↔ 600，一次 1300 股）。
+    另外：月度 +10% 是记分牌，不是自动卖出的扳机（回测里这个扳机反而在 12 月被来回打脸）。
+    """
     pa, ph, fx = q["a"], q["h"], q["fx"]
-    ma20, ma60, ma5 = i["ma20"], i["ma60"], i["ma5"]
-    hi60, rsi = i["hi60"], i["rsi"]
+    ma20, ma60, rsi, hi60 = i["ma20"], i["ma60"], i["rsi"], i["hi60"]
     dist20 = pa / ma20 - 1 if ma20 else 0
     dist_hi = pa / hi60 - 1 if hi60 else 0
-    volr = (q.get("a_vol") or 0) / i["vol20"] if i["vol20"] else 0
-    cash_w = st["cash"] / equity_of(st, pa, ph, fx) if equity_of(st, pa, ph, fx) else 0
-    idx_pct = q.get("idx_pct") or 0
+    a = st["a"]
+    cash = st["cash"]
+    below = st.get("below", 0)
+    above = st.get("above", 0)
+    defensive = bool(st.get("defensive"))
+    locked = bool(st.get("locked"))
 
-    # 1) 月度达标：先把一部分利润落袋
-    if month_ret >= 0.10 and st["a"] >= 200:
-        return ({"mk": "A", "side": "卖", "sh": 200,
-                 "why": "本月已经 +%.1f%%，超过了我给自己定的 10%% 目标。先卖掉 200 股 A，把利润落袋一部分——剩下的继续赌。" % (month_ret * 100)},
-                "达标了，落袋为安", "高兴但克制")
+    def do_buy(target, why, mood, feel):
+        sh = _buy_to(a, cash, pa, target)
+        if sh <= 0:
+            return None, "想买但钱不够", "观望"
+        return {"mk": "A", "side": "买", "sh": sh, "why": why}, mood, feel
 
-    # 2) 跌破 MA20 且走势转弱：止损
-    if dist20 < -0.02 and st["a"] >= 200 and ma20 and pa < ma20:
-        return ({"mk": "A", "side": "卖", "sh": 200,
-                 "why": "A 跌到了 %.2f，已经跌破 MA20（%.2f）%.1f%%。趋势可能坏了，先减 200 股防守。" % (pa, ma20, -dist20 * 100)},
-                "破位了，先走一步", "心里不痛快")
+    # ---------- 防守模式：等它 3 天站回 MA20 才回来 ----------
+    if defensive:
+        if above >= 3 and a < BASE_A:
+            st["defensive"] = False
+            return do_buy(BASE_A,
+                           "A 连着 %d 天站回 MA20（%.2f）上方了。趋势回来了，把 A 补回 %d 股。" % (above, ma20, BASE_A),
+                           "趋势回来了，上", "有点犹豫，但机会不等人")
+        if below >= 3 and a > CUT_A:
+            return ({"mk": "A", "side": "卖", "sh": a - CUT_A,
+                     "why": "还在 MA20 下面（连 %d 天了）。A 从 %d 股再砍到 %d 股。" % (below, a, CUT_A)},
+                    "还没企稳，再退一步", "不甘心")
+        return None, "防守中，等它站回 MA20", "观望"
 
-    # 3) 逼近 60 日高 + 超买：止盈一部分
-    if dist_hi > -0.015 and rsi > 63 and st["a"] >= 200:
-        return ({"mk": "A", "side": "卖", "sh": 200,
-                 "why": "A 已经逼近 60 日高点 %.2f（差 %.1f%%），RSI %.0f 也偏热。阻力位附近先卖 200 股，落一点袋。" % (hi60, -dist_hi * 100, rsi)},
+    # ---------- 止盈锁定：等回踩 MA20 再买回 ----------
+    if locked:
+        if 0 <= dist20 <= 0.025 and i.get("ma20_up") and a < BASE_A:
+            st["locked"] = False
+            return do_buy(BASE_A,
+                           "之前在高位止盈过。现在 A 回踩 MA20（%.2f）附近、趋势还向上——把 A 补回 %d 股。" % (ma20, BASE_A),
+                           "回踩了，接回来", "平静")
+        if below >= 3 and a > CUT_A:
+            return ({"mk": "A", "side": "卖", "sh": a - CUT_A,
+                     "why": "止盈之后连着 %d 天跌破 MA20（%.2f）。A 从 %d 股减到 %d 股。" % (below, ma20, a, CUT_A)},
+                    "止盈之后还在跌，再减", "谨慎")
+        return None, "已经止盈过，等回踩再说", "观望"
+
+    # ---------- 正常模式 ----------
+    if below >= 3 and a > CUT_A:
+        st["defensive"] = True
+        return ({"mk": "A", "side": "卖", "sh": a - CUT_A,
+                 "why": "A 连着 %d 天收在 MA20（%.2f）下方了。不是一天的噪音，是趋势变了——A 从 %d 股一次砍到 %d 股，先保命。" % (below, ma20, a, CUT_A)},
+                "趋势坏了，先保命", "有点难受，但不敢赌")
+
+    if dist_hi > -0.015 and rsi > 63 and a > CUT_A:
+        st["locked"] = True
+        return ({"mk": "A", "side": "卖", "sh": a - CUT_A,
+                 "why": "A 离 60 日高 %.2f 只差 %.1f%%，RSI %.0f 也偏热。前高是硬骨头——先卖到 %d 股，落袋为安。" % (hi60, -dist_hi * 100, rsi, CUT_A)},
                 "到前高附近了，先落袋", "有点得意但不敢贪")
 
-    # 4) 回踩 MA20 + 趋势未破 + 有现金：低吸
-    if -0.005 <= dist20 <= 0.025 and ma20 and ma60 and ma20 > ma60 and st["cash"] > 80000 and st["a"] < 2200:
-        return ({"mk": "A", "side": "买", "sh": 200,
-                 "why": "A 回到 MA20（%.2f）附近，距离只有 %.1f%%，而且 MA20 还在 MA60 上方，趋势没坏。用现金接 200 股。" % (ma20, dist20 * 100)},
-                "回踩到均线，接一点", "平静")
+    if above >= 3 and a < BASE_A:
+        return do_buy(BASE_A,
+                       "A 连着 %d 天站上 MA20（%.2f）。趋势回来了，把 A 补回 %d 股。" % (above, ma20, BASE_A),
+                       "趋势回来了，上", "有点犹豫，但机会不等人")
 
-    # 5) 大盘大跌、持仓多：减仓避险
-    if idx_pct <= -2.0 and st["a"] >= 300:
-        return ({"mk": "A", "side": "卖", "sh": 200,
-                 "why": "创业板指今天跌了 %.1f%%，大盘太弱了。先卖 200 股 A 降低敞口。" % idx_pct},
-                "大盘不好，防御", "紧张")
-
-    # 6) 消息面偏空：握紧
-    if news_net < 0 and st["a"] >= 300:
-        return ({"mk": "A", "side": "卖", "sh": 100,
-                 "why": "最近的公告和新闻偏负面（净 %d 条），趁还没反映到价格上，先减 100 股。" % news_net},
-                "消息不好，先撤一点", "谨慎")
+    if 0 <= dist20 <= 0.025 and i.get("ma20_up") and cash > 80000 and a < BASE_A:
+        st.pop("defensive", None)
+        return do_buy(BASE_A,
+                       "A 回踩 MA20（%.2f）附近、距 %.1f%%，均线还在向上——趋势没坏。用现金补到 %d 股。" % (ma20, dist20 * 100, BASE_A),
+                       "回踩到均线，接一点", "平静")
 
     return None, "今天没什么特别想做的，看着", "观望"
 
@@ -207,8 +270,22 @@ def run():
     else:
         ser.append({"date": today, "eq": round(eq, 2)})
 
-    acted = None
+    # 连续站上/跌破 MA20 的天数（每天只更新一次；初始化时从历史收盘倒推）
+    if "below" not in st or "above" not in st:
+        bl, ab, _ = hist_streak(c)
+        st["below"] = bl
+        st["above"] = ab
     real_trading = trading(now) and quote_today(q, now)
+    if real_trading and st.get("streak_day") != today:
+        st["streak_day"] = today
+        if i["ma20"] and pa < i["ma20"]:
+            st["below"] = st.get("below", 0) + 1
+            st["above"] = 0
+        elif i["ma20"]:
+            st["above"] = st.get("above", 0) + 1
+            st["below"] = 0
+
+    acted = None
     if real_trading and st.get("last_trade_day") != today:
         act, mood, feel = decide(st, q, i, month_ret, news_sentiment())
         if act:
