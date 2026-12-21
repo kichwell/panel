@@ -318,7 +318,15 @@ def run():
     i = ind(c, hi, lo, v)
     pa, ph, fx = q["a"], q["h"], q["fx"]
     hmap = load_h_series()
-    prem = ah_premium(c, d, hmap, fx)
+    hm = now.hour * 60 + now.minute
+    # 信号用「昨天收盘」的溢价（不偷看今天盘中）；16:05 后 HK 也收盘了，用今天的收盘。
+    # 优先用行情的昨收/现价，不依赖日线 CSV 有没有及时更新。
+    if hm >= 16 * 60 + 5 and q.get("a") and q.get("h"):
+        prem = q["h"] * fx / q["a"] - 1
+    elif q.get("a_prev") and q.get("h_prev"):
+        prem = q["h_prev"] * fx / q["a_prev"] - 1
+    else:
+        prem = ah_premium(c, d, hmap, fx)
 
     eq = equity_of(st, pa, ph, fx)
     month = now.strftime("%Y-%m")
@@ -370,9 +378,8 @@ def run():
                 pa, ph, (prem or 0) * 100, st.get("mode") or "待定")
         st.setdefault("notes", []).append({"ts": now.strftime("%Y-%m-%d %H:%M"), "text": note_txt})
 
-    # 收盘后写日记（每天一次）
-    hm = now.hour * 60 + now.minute
-    if now.weekday() < 5 and hm >= 15 * 60 and quote_today(q, now) and st.get("last_journal_day") != today:
+    # 收盘后写日记（每天一次）—— 16:05 之后，等 HK 收盘价落地再写
+    if now.weekday() < 5 and hm >= 16 * 60 + 5 and quote_today(q, now) and st.get("last_journal_day") != today:
         acts = [x for x in st.get("trades", []) if x.get("date") == today]
         act_txt = "；".join("%s%s%d股@%.2f" % (a["side"], a["mk"], a["sh"], a["px"]) for a in acts) or "没有动"
         chg = (pa / (q["a_prev"] or pa) - 1) if q.get("a_prev") else 0

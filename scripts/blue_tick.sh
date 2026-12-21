@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit 0
 export PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 dow=$(date +%u); hm=$(date +%H%M)
-if [ "$dow" -ge 6 ] || [ "$hm" -lt 925 ] || [ "$hm" -gt 1510 ]; then exit 0; fi
+if [ "$dow" -ge 6 ] || [ "$hm" -lt 925 ] || [ "$hm" -gt 1620 ]; then exit 0; fi
 
 LOCK=/tmp/bluearmy.lock
 if [ -e "$LOCK" ] && [ $(( $(date +%s) - $(stat -f %m "$LOCK" 2>/dev/null || echo 0) )) -lt 240 ]; then exit 0; fi
@@ -22,6 +22,16 @@ H=$(printf 'x-access-token:%s' "$TOKEN" | base64)
 if git -c http.extraHeader="AUTHORIZATION: basic $H" pull --rebase -q origin main 2>>/tmp/bluearmy.log; then
   git -c http.extraHeader="AUTHORIZATION: basic $H" push -q origin main 2>>/tmp/bluearmy.log
 else
+  # 别的写入者（比如迟到几个小时的 GitHub Actions cron）先推了 → 以远端为底，用新状态重跑一遍再推
   git rebase --abort 2>/dev/null
-  echo "$(date '+%F %T') rebase conflict — skip" >> /tmp/bluearmy.log
+  git fetch -q origin main
+  git reset --hard -q origin/main
+  python3 -m src.blue >> /tmp/bluearmy.log 2>&1
+  cp data/blue.json docs/blue.json
+  git add data/blue.json docs/blue.json
+  git diff --cached --quiet || {
+    git -c user.name="blue-army[local]" -c user.email="blue-army@users.noreply.github.com" commit -q -m "blue: $(date '+%Y-%m-%d %H:%M')"
+    git -c http.extraHeader="AUTHORIZATION: basic $H" push -q origin main 2>>/tmp/bluearmy.log
+  }
+  echo "$(date '+%F %T') resolved conflict by re-running on remote state" >> /tmp/bluearmy.log
 fi
