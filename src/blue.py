@@ -245,6 +245,70 @@ def trading(now: dt.datetime) -> bool:
     return (570 <= hm <= 690) or (780 <= hm <= 900)
 
 
+H_CSV = os.path.join(ROOT, "data", "raw", "anker_00668_daily_hk.csv")
+AH_LO = -0.25   # H 比 A 便宜 25% 以上 → 全仓 H
+AH_HI = -0.18   # H 的折价回到 18% 以内 → 全仓 A
+
+
+def load_h_series():
+    rows = list(csv.DictReader(open(H_CSV, encoding="utf-8-sig")))
+    return {r["日期"]: float(r["收盘"]) for r in rows}
+
+
+def ah_premium(c, dates, hmap, fx):
+    """最新一个 A/H 都有收盘的交易日，H 折人民币相对 A 的溢价（负 = H 便宜）。"""
+    for i in range(len(dates) - 1, -1, -1):
+        dd = dates[i]
+        if dd in hmap and c[i]:
+            return hmap[dd] * fx / c[i] - 1
+    return None
+
+
+def switch_to(st, target, pa, ph, fx, prem, now):
+    """按 AH 溢价把仓位整体切到 A 或 H（100 股整数倍，零钱留现金）。返回成交列表。"""
+    ts = now.strftime("%Y-%m-%d %H:%M")
+    today = now.strftime("%Y-%m-%d")
+    out = []
+    mood = "H 更便宜，换成 H" if target == "H" else "A 相对更划算，换回 A"
+    feel = "折价 %.1f%%，相信它会回归" % (-prem * 100)
+    if target == "H":
+        if st["a"] > 0:
+            sh, px = st["a"], pa
+            st["cash"] += sh * px * 0.999
+            st["a"] = 0
+            out.append({"ts": ts, "date": today, "time": now.strftime("%H:%M"), "mk": "A", "side": "卖", "sh": sh, "px": px,
+                        "why": "AH 溢价 %.1f%%（H 比 A 便宜 %.1f%%），过了 -25%% 这条线 → 清掉 A，换成 H。" % (prem * 100, -prem * 100),
+                        "mood": mood, "feel": feel})
+        sh = int(st["cash"] / (ph * fx * 1.0016) // 100 * 100)
+        if sh > 0:
+            cny = sh * ph * fx * 1.0016
+            st["h_cost"] = ((st["h_cost"] * st["h"] + sh * ph) / (st["h"] + sh)) if (st["h"] + sh) else 0
+            st["h"] += sh
+            st["cash"] -= cny
+            out.append({"ts": ts, "date": today, "time": now.strftime("%H:%M"), "mk": "H", "side": "买", "sh": sh, "px": ph,
+                        "why": "H 折价 %.1f%%：把现金和 A 换过来的钱一起买入 H（%d 股 @ %.2f HKD）。" % (-prem * 100, sh, ph),
+                        "mood": mood, "feel": feel})
+    else:
+        if st["h"] > 0:
+            sh, px = st["h"], ph
+            cny = sh * px * fx * 0.9984
+            st["cash"] += cny
+            st["h"] = 0
+            out.append({"ts": ts, "date": today, "time": now.strftime("%H:%M"), "mk": "H", "side": "卖", "sh": sh, "px": px,
+                        "why": "AH 溢价 %.1f%%（H 的便宜没那么多了）→ 清掉 H，换回 A。" % (prem * 100),
+                        "mood": mood, "feel": feel})
+        sh = int(st["cash"] / (pa * 1.001) // 100 * 100)
+        if sh > 0:
+            cny = sh * pa * 1.001
+            st["a_cost"] = ((st["a_cost"] * st["a"] + sh * pa) / (st["a"] + sh)) if (st["a"] + sh) else 0
+            st["a"] += sh
+            st["cash"] -= cny
+            out.append({"ts": ts, "date": today, "time": now.strftime("%H:%M"), "mk": "A", "side": "买", "sh": sh, "px": pa,
+                        "why": "AH 溢价 %.1f%%：把 H 换出来的钱买入 A（%d 股 @ %.2f）。" % (prem * 100, sh, pa),
+                        "mood": mood, "feel": feel})
+    return out
+
+
 def run():
     now = _now()
     today = now.strftime("%Y-%m-%d")
@@ -253,9 +317,10 @@ def run():
     d, c, hi, lo, v = load_series()
     i = ind(c, hi, lo, v)
     pa, ph, fx = q["a"], q["h"], q["fx"]
+    hmap = load_h_series()
+    prem = ah_premium(c, d, hmap, fx)
 
     eq = equity_of(st, pa, ph, fx)
-    # 月初净值
     month = now.strftime("%Y-%m")
     if st.get("month") != month or not st.get("month_start"):
         st["month"] = month
@@ -263,99 +328,66 @@ def run():
     month_start = st.get("month_start") or eq
     month_ret = eq / month_start - 1 if month_start else 0
 
-    # 每日净值快照
     ser = st.setdefault("eqs", [])
     if ser and ser[-1]["date"] == today:
         ser[-1]["eq"] = round(eq, 2)
     else:
         ser.append({"date": today, "eq": round(eq, 2)})
 
-    # 连续站上/跌破 MA20 的天数（每天只更新一次；初始化时从历史收盘倒推）
-    if "below" not in st or "above" not in st:
-        bl, ab, _ = hist_streak(c)
-        st["below"] = bl
-        st["above"] = ab
     real_trading = trading(now) and quote_today(q, now)
-    if real_trading and st.get("streak_day") != today:
-        st["streak_day"] = today
-        if i["ma20"] and pa < i["ma20"]:
-            st["below"] = st.get("below", 0) + 1
-            st["above"] = 0
-        elif i["ma20"]:
-            st["above"] = st.get("above", 0) + 1
-            st["below"] = 0
 
-    acted = None
-    if real_trading and st.get("last_trade_day") != today:
-        act, mood, feel = decide(st, q, i, month_ret, news_sentiment())
-        if act:
-            px = pa if act["mk"] == "A" else ph
-            sh = act["sh"]
-            fee = 0.001 if act["mk"] == "A" else 0.0016
-            cny = px * sh * (fx if act["mk"] == "H" else 1)
-            if act["side"] == "买":
-                if cny * (1 + fee) <= st["cash"]:
-                    if act["mk"] == "A":
-                        ac = st["a_cost"] * st["a"] + cny
-                        st["a"] += sh
-                        st["a_cost"] = (ac / st["a"]) if st["a"] else 0
-                    else:
-                        st["h"] += sh
-                        st["h_cost"] = (st["h_cost"] * (st["h"] - sh) + cny) / st["h"] if st["h"] else 0
-                    st["cash"] -= cny * (1 + fee)
-                    acted = {"ts": now.strftime("%Y-%m-%d %H:%M"), "date": today, "time": now.strftime("%H:%M"),
-                             "mk": act["mk"], "side": "买", "sh": sh, "px": px, "why": act["why"], "mood": mood, "feel": feel}
-                else:
-                    acted = {"kind": "msg", "ts": now.strftime("%Y-%m-%d %H:%M"), "text": "想买但钱不够：" + act["why"]}
-            else:
-                held = st["a"] if act["mk"] == "A" else st["h"]
-                if held >= sh:
-                    if act["mk"] == "A":
-                        st["a"] -= sh
-                    else:
-                        st["h"] -= sh
-                    st["cash"] += cny * (1 - fee)
-                    acted = {"ts": now.strftime("%Y-%m-%d %H:%M"), "date": today, "time": now.strftime("%H:%M"),
-                             "mk": act["mk"], "side": "卖", "sh": sh, "px": px, "why": act["why"], "mood": mood, "feel": feel}
-    if acted and acted.get("side"):
-        st.setdefault("trades", []).append(acted)
-        st["last_trade_day"] = today
-        st.setdefault("notes", []).append({
-            "ts": acted["ts"], "text": "【%s】%s ｜ %s ｜ 心情：%s" % (mood, acted["why"], acted["feel"], acted["mood"])})
+    # ---------- 蓝军 v3：AH 溢价轮动 ----------
+    # 信号用「昨天收盘」的溢价（不偷看今天的价）：折价≥25% 全仓 H；回到 18% 以内全仓 A；中间不动。
+    mode = st.get("mode")
+    target = mode
+    if prem is not None:
+        if prem <= AH_LO:
+            target = "H"
+        elif prem >= AH_HI:
+            target = "A"
+    if target is None:
+        target = "H"
+    st["premium"] = round(prem, 4) if prem is not None else None
 
-    # 每天至少留一条手记（有动作就记动作，没动作就记盘面）
+    acted_list = []
+    if real_trading and mode != target and st.get("last_trade_day") != today:
+        acted_list = switch_to(st, target, pa, ph, fx, prem, now)
+        if acted_list:
+            st["mode"] = target
+            st["last_trade_day"] = today
+            st.setdefault("trades", []).extend(acted_list)
+            for aa in acted_list:
+                st.setdefault("notes", []).append({
+                    "ts": aa["ts"], "text": "【%s】%s ｜ %s" % (aa["mood"], aa["why"], aa["feel"])})
+
+    # 每天至少留一条手记
     if real_trading and st.get("last_note_day") != today:
         st["last_note_day"] = today
-        if acted and acted.get("side"):
-            note_txt = "我出手了：%s %s %s %d 股 @ %.2f。%s" % (
-                acted["side"], "A" if acted["mk"] == "A" else "H", "股" if False else "", acted["sh"], acted["px"], acted["why"])
+        if acted_list:
+            note_txt = "我出手了：" + "；".join("%s%s %d 股 @ %.2f" % (a["side"], a["mk"], a["sh"], a["px"]) for a in acted_list) + "。"
         else:
-            note_txt = "看盘：A %.2f（%+.2f%%），H %.2f，MA20 %.2f，RSI %.0f，本月 %+.1f%%。今天按兵不动，%s。" % (
-                pa, ((q.get("a_pct") or 0)), ph, i["ma20"], i["rsi"], month_ret * 100,
-                "觉得还没到我心里的位置" if pa > i["ma20"] else "有点慌，但先不割在坑里")
+            note_txt = "看盘：A %.2f、H %.2f，AH 溢价 %.1f%%。我的仓位在 %s，信号还没到换边的时候（-25%% 换 H / -18%% 换 A）。" % (
+                pa, ph, (prem or 0) * 100, st.get("mode") or "待定")
         st.setdefault("notes", []).append({"ts": now.strftime("%Y-%m-%d %H:%M"), "text": note_txt})
 
     # 收盘后写日记（每天一次）
     hm = now.hour * 60 + now.minute
     if now.weekday() < 5 and hm >= 15 * 60 and quote_today(q, now) and st.get("last_journal_day") != today:
         acts = [x for x in st.get("trades", []) if x.get("date") == today]
-        act_txt = "；".join("%s%s%d股@%.2f" % (a["side"], "A" if a["mk"] == "A" else "H", a["sh"], a["px"]) for a in acts) or "没有动"
+        act_txt = "；".join("%s%s%d股@%.2f" % (a["side"], a["mk"], a["sh"], a["px"]) for a in acts) or "没有动"
         chg = (pa / (q["a_prev"] or pa) - 1) if q.get("a_prev") else 0
         hchg = (ph / (q["h_prev"] or ph) - 1) if q.get("h_prev") else 0
-        j = {
+        st.setdefault("journal", []).append({
             "date": today,
             "title": "第%d天" % (len(st.get("journal", [])) + 1),
-            "text": "今天安克 A 收 %.2f（%+.2f%%），H 收 %.2f HKD（%+.2f%%）。" % (pa, chg * 100, ph, hchg * 100) +
-                    "我的操作：%s。" % act_txt +
-                    "现在手上 A %d 股、H %d 股、现金 %.0f 元，权益 %.2f 万，距 10%% 月度目标还差 %.1f 个点。" % (
-                        st["a"], st["h"], st["cash"], eq / 1e4, (0.10 - month_ret) * 100) +
-                    "MA20 %.2f、MA60 %.2f，收盘%s MA20 %s、%s MA60 %s。" % (
-                        i["ma20"], i["ma60"], "在" if pa > i["ma20"] else "在", "上方" if pa > i["ma20"] else "下方",
-                        "在" if pa > i["ma60"] else "在", "上方" if pa > i["ma60"] else "下方") +
-                    "RSI %.0f。".replace("RSI", "RSI") % i["rsi"],
+            "text": "今天安克 A 收 %.2f（%+.2f%%），H 收 %.2f HKD（%+.2f%%）。AH 溢价 %.1f%%。今天的操作：%s。"
+                    "现在 A %d 股、H %d 股、现金 %.0f 元，权益 %.2f 万（本月 %+.2f%%）。"
+                    "我现在的立场：%s。明天还是盯同一个数——溢价跌破 -25%% 去 H，回到 -18%% 回 A。" % (
+                        pa, chg * 100, ph, hchg * 100, (prem or 0) * 100, act_txt,
+                        st["a"], st["h"], st["cash"], eq / 1e4, month_ret * 100,
+                        "全仓 H" if st.get("mode") == "H" else "全仓 A"),
             "mood": "复盘",
-        }
-        st.setdefault("journal", []).append(j)
+        })
         st["last_journal_day"] = today
 
     st["fx"] = fx
@@ -363,8 +395,9 @@ def run():
     st["equity"] = round(eq, 2)
     st["month_ret"] = round(month_ret, 4)
     json.dump(st, open(BLUE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print("蓝军 %s ｜ 权益 %.2f 万 ｜ 本月 %+.2f%% ｜ 动作：%s" % (
-        st["pulse"], eq / 1e4, month_ret * 100, (acted or {}).get("side", "无")))
+    print("蓝军 %s ｜ 权益 %.2f 万 ｜ 本月 %+.2f%% ｜ 溢价 %+.1f%% ｜ mode %s ｜ 动作：%s" % (
+        st["pulse"], eq / 1e4, month_ret * 100, (prem or 0) * 100, st.get("mode"),
+        "+".join("%s%s%d" % (a["side"], a["mk"], a["sh"]) for a in acted_list) or "无"))
 
 
 if __name__ == "__main__":

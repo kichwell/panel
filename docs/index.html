@@ -2901,6 +2901,12 @@ html[data-selftest]:not([data-selftest="none"]) *{animation:none!important;trans
     h.push('</div>');
     h.push('<div class="bar" style="margin:12px 0 4px"><i style="width:' + (progress * 100).toFixed(0) + '%;background:' + (mRet >= 0 ? '#ff5a68' : '#2fd07a') + '"></i></div>');
     h.push('<div class="note" style="margin-bottom:12px">本月目标进度 ' + (progress * 100).toFixed(0) + '%' + (mRet >= tgt ? ' <b class="up">已达标</b>' : '，还差 ' + pct(tgt - mRet, 1)) + '</div>');
+    var prem = (b.premium != null) ? b.premium : null;
+    if (prem != null) {
+      h.push('<div class="note" style="margin-bottom:6px">当前立场：<b>' + (b.mode === 'H' ? '全仓 H' : (b.mode === 'A' ? '全仓 A' : '待定')) +
+        '</b> ｜ AH 溢价 <b>' + pct(prem, 1) + '</b>（H 比 A ' + (prem < 0 ? '便宜 ' + (Math.abs(prem) * 100).toFixed(1) + '%' : '贵 ' + (prem * 100).toFixed(1) + '%') + '）' +
+        ' ｜ 规则：≤ −25% 全仓 H ／ ≥ −18% 全仓 A</div>');
+    }
     h.push('<div class="hint">蓝军和你 1:1 复刻筹码，但它自己交易、自己不套规则，目标每月 +' + (tgt * 100).toFixed(0) + '%。你只能看，不能改。</div>');
     if (b.manifesto && b.manifesto.length) {
       h.push('<details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px;color:var(--tx2)">蓝军自己写的战法（点击展开）</summary><div class="list" style="margin-top:6px">' +
