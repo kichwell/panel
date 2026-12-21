@@ -83,6 +83,11 @@ def run(start: str):
                 trades.append((d, "卖", sh, px, act["why"]))
         eqs.append((d, a * pa + h0 * ph * FX + cash))
 
+    # 月度收益
+    mm = {}
+    for dd, ee in eqs:
+        mm.setdefault(dd[:7], []).append(ee)
+    print("月度：", "  ".join("%s %+.2f%%" % (k, (v[-1] / v[0] - 1) * 100) for k, v in mm.items()))
     eq1 = eqs[-1][1]
     bh0 = 1900 * c[i0] + 8000 * hmap[dates[i0]] * FX + 135230
     bh1 = 1900 * c[-1] + 8000 * hmap[dates[-1]] * FX + 135230
