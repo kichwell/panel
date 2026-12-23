@@ -1,11 +1,11 @@
 #!/bin/bash
 # 蓝军本机定时器 —— GitHub Actions 的 cron 在这仓库延迟很大（有时几小时），所以开盘时段由本机每 5 分钟叫醒它。
-# 只在周一到周五 09:25–15:10（本机时区）干活，其他时间直接退出。
+# 只在周一到周五 09:25–16:45（本机时区）干活，其他时间直接退出。
 cd "$(dirname "$0")/.." || exit 0
 export PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 dow=$(date +%u); hm=$(date +%H%M)
-if [ "$dow" -ge 6 ] || [ "$hm" -lt 925 ] || [ "$hm" -gt 1620 ]; then exit 0; fi
+if [ "$dow" -ge 6 ] || [ "$hm" -lt 925 ] || [ "$hm" -gt 1645 ]; then exit 0; fi
 
 LOCK=/tmp/bluearmy.lock
 if [ -e "$LOCK" ] && [ $(( $(date +%s) - $(stat -f %m "$LOCK" 2>/dev/null || echo 0) )) -lt 240 ]; then exit 0; fi

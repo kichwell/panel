@@ -379,7 +379,7 @@ def run():
         st.setdefault("notes", []).append({"ts": now.strftime("%Y-%m-%d %H:%M"), "text": note_txt})
 
     # 收盘后写日记（每天一次）—— 16:05 之后，等 HK 收盘价落地再写
-    if now.weekday() < 5 and hm >= 16 * 60 + 5 and quote_today(q, now) and st.get("last_journal_day") != today:
+    if now.weekday() < 5 and hm >= 16 * 60 + 25 and quote_today(q, now) and st.get("last_journal_day") != today:
         acts = [x for x in st.get("trades", []) if x.get("date") == today]
         act_txt = "；".join("%s%s%d股@%.2f" % (a["side"], a["mk"], a["sh"], a["px"]) for a in acts) or "没有动"
         chg = (pa / (q["a_prev"] or pa) - 1) if q.get("a_prev") else 0
