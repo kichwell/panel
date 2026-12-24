@@ -342,7 +342,10 @@ def run():
     else:
         ser.append({"date": today, "eq": round(eq, 2)})
 
-    real_trading = trading(now) and quote_today(q, now)
+    # 行情日期必须是今天（A、H 都要）——防止港股休市（比如圣诞）时用旧价成交
+    hts = str(q.get("h_ts") or "").replace("/", "-")
+    h_today = hts[:10] == today
+    real_trading = trading(now) and quote_today(q, now) and h_today
 
     # ---------- 蓝军 v3：AH 溢价轮动 ----------
     # 信号用「昨天收盘」的溢价（不偷看今天的价）：折价≥25% 全仓 H；回到 18% 以内全仓 A；中间不动。
