@@ -117,7 +117,7 @@
  ],
  "last_trade_day": "2026-12-21",
  "last_journal_day": "2026-12-24",
- "pulse": "2026-12-25 16:01",
+ "pulse": "2026-12-25 16:06",
  "equity": 1155839.35,
  "month_ret": 0.0906,
  "manifesto": [
@@ -130,7 +130,7 @@
  "sources": "本网站的数据（日线 / 财报 / 估值 / 新闻）+ 腾讯实时行情（A / H / 汇率 / 创业板指）",
  "below": 0,
  "above": 12,
- "premium": -0.3165,
+ "premium": -0.2736,
  "mode": "H",
  "last_note_day": "2026-12-24",
  "strategy_note": "AH 溢价轮动：H 折人民币 ÷ A − 1。≤ −25% 全仓 H，≥ −18% 全仓 A。"
